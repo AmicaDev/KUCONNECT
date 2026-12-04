@@ -62,7 +62,10 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
 
   useEffect(() => {
     api.googleConfig().then(setGoogleCfg).catch(() => {});
-    api.getDepartments().then(setDepartmentsList).catch(() => {});
+    api
+      .getDepartments()
+      .then((d) => setDepartmentsList(Array.isArray(d) ? d : d?.results || []))
+      .catch(() => setDepartmentsList([]));
 
     // Handle /verify-email?token=...
     const params = new URLSearchParams(window.location.search);
@@ -784,10 +787,10 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
                           <option value="Computer Science and Information Technology">
                             Computer Science and Information Technology
                           </option>
-                          {departmentsList
-                            .filter((d) => d.name !== "Computer Science and Information Technology")
+                          {(Array.isArray(departmentsList) ? departmentsList : [])
+                            .filter((d) => d?.name && d.name !== "Computer Science and Information Technology")
                             .map((d) => (
-                              <option key={d.id} value={d.name}>{d.name}</option>
+                              <option key={d.id || d.name} value={d.name}>{d.name}</option>
                             ))}
                           <option value="Others">Others</option>
                         </select>

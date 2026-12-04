@@ -35,7 +35,10 @@ export function OnboardingModal({ open, profile, onCompleted, onStartChat }) {
 
   useEffect(() => {
     if (!open) return;
-    api.getDepartments().then(setDepartments).catch(() => {});
+    api
+      .getDepartments()
+      .then((d) => setDepartments(Array.isArray(d) ? d : d?.results || []))
+      .catch(() => setDepartments([]));
     if (profile) {
       setBio(profile.bio || "");
       if (profile.university && UNIVERSITIES.includes(profile.university)) {
@@ -72,7 +75,7 @@ export function OnboardingModal({ open, profile, onCompleted, onStartChat }) {
       });
       onCompleted(updated);
       const suggested = await api.getPeopleYouMayKnow().catch(() => []);
-      setPeople(suggested || []);
+      setPeople(Array.isArray(suggested) ? suggested : suggested?.results || []);
       setStep(2);
     } finally {
       setSaving(false);
@@ -143,10 +146,10 @@ export function OnboardingModal({ open, profile, onCompleted, onStartChat }) {
               <option value="Computer Science and Information Technology">
                 Computer Science and Information Technology
               </option>
-              {departments
-                .filter((d) => d.name !== "Computer Science and Information Technology")
+              {(Array.isArray(departments) ? departments : [])
+                .filter((d) => d?.name && d.name !== "Computer Science and Information Technology")
                 .map((d) => (
-                  <option key={d.id} value={d.name}>{d.name}</option>
+                  <option key={d.id || d.name} value={d.name}>{d.name}</option>
                 ))}
               <option value="Others">Others</option>
             </select>

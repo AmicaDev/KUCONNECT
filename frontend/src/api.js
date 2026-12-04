@@ -31,11 +31,18 @@ async function request(url, options = {}) {
   });
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok || json.success === false) {
-    const firstErr = Array.isArray(json.errors) && json.errors[0]?.message ? json.errors[0].message : "";
-    throw new Error(json.message || firstErr || `Request failed (${resp.status})`);
+    const firstErrObj = Array.isArray(json.errors) ? json.errors[0] : null;
+    const firstErr = firstErrObj?.detail || firstErrObj?.message || "";
+    const msg =
+      firstErr && (!json.message || json.message === "Unable to process your request")
+        ? firstErr
+        : json.message || firstErr || `Request failed (${resp.status})`;
+    throw new Error(msg);
   }
   return json.data;
 }
+
+const asList = (data) => (Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : []);
 
 export function sendOfflineBeacon() {
   try {
@@ -170,7 +177,7 @@ export const api = {
     }),
 
   // Departments & Admin Quizzes
-  getDepartments: () => request("/api/v1/quizzes/departments/"),
+  getDepartments: () => request("/api/v1/quizzes/departments/").then(asList),
   adminGetDepartments: () => request("/api/v1/quizzes/admin/departments/"),
   adminCreateDepartment: (payload) =>
     request("/api/v1/quizzes/admin/departments/", { method: "POST", body: JSON.stringify(payload) }),
@@ -197,7 +204,7 @@ export const api = {
     request(`/api/v1/quizzes/admin/activity/?campus=${encodeURIComponent(campus)}`),
 
   // AI Chatbot (requires login; old sessions preserved)
-  getChatSessions: () => request("/api/v1/chat/sessions/"),
+  getChatSessions: () => request("/api/v1/chat/sessions/").then(asList),
   getChatSessionMessages: (publicId) => request(`/api/v1/chat/sessions/${publicId}/messages/`),
   sendChatMessage: (message, sessionId = null) =>
     request("/api/v1/chat/message/", {
@@ -308,7 +315,7 @@ export const api = {
       body: JSON.stringify({ action, announce }),
     }),
 
-  getNotifications: () => request("/api/v1/notifications/"),
+  getNotifications: () => request("/api/v1/notifications/").then(asList),
   markNotificationRead: (id) =>
     request(`/api/v1/notifications/${id}/read/`, { method: "POST" }),
   getSystemAlerts: () => request("/api/v1/notifications/system-alerts/"),

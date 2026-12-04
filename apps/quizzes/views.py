@@ -164,6 +164,7 @@ class QuizCampusLeaderboardView(APIView):
 class DepartmentListView(generics.ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = DepartmentSerializer
+    pagination_class = None
     queryset = Department.objects.filter(is_active=True)
 
 

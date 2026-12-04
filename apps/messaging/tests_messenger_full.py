@@ -586,6 +586,10 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertEqual(dept_res.status_code, 201)
         dept_id = dept_res.json()["data"]["id"]
 
+        pub_depts = anon.get("/api/v1/quizzes/departments/")
+        self.assertEqual(pub_depts.status_code, 200)
+        self.assertIsInstance(pub_depts.json()["data"], list)
+
         course_res = self.client.post(
             "/api/v1/quizzes/admin/courses/",
             {"department_id": dept_id, "code": "BSE", "name": "Bachelor of Software Engineering"},
