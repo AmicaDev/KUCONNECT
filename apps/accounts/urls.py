@@ -1,0 +1,45 @@
+from django.urls import path
+
+from . import views
+
+app_name = "accounts"
+
+urlpatterns = [
+    path("csrf/", views.CsrfView.as_view(), name="csrf"),
+    path("session/", views.SessionView.as_view(), name="session"),
+    path("me/", views.MeView.as_view(), name="me"),
+    path("register/", views.RegisterView.as_view(), name="register"),
+    path("login/", views.LoginView.as_view(), name="login"),
+    path("google/", views.GoogleLoginView.as_view(), name="google-login"),
+    path("google/config/", views.GoogleConfigView.as_view(), name="google-config"),
+    path("logout/", views.LogoutView.as_view(), name="logout"),
+    path("presence/", views.PresenceHeartbeatView.as_view(), name="presence-heartbeat"),
+    path("verify-email/", views.VerifyEmailView.as_view(), name="verify-email"),
+    path("resend-verification/", views.ResendVerificationView.as_view(), name="resend-verification"),
+    path("password-reset/", views.PasswordResetRequestView.as_view(), name="password-reset"),
+    path("password-reset/confirm/", views.PasswordResetConfirmView.as_view(), name="password-reset-confirm"),
+    path("password-change/", views.PasswordChangeView.as_view(), name="password-change"),
+    path("change-username/", views.ChangeUsernameView.as_view(), name="change-username"),
+    path("contacts/", views.ContactsListView.as_view(), name="contacts-list"),
+    path("contacts/save/", views.SaveContactView.as_view(), name="contacts-save"),
+    path("contacts/hide/", views.HideContactView.as_view(), name="contacts-hide"),
+    path("contacts/remove/", views.RemoveContactView.as_view(), name="contacts-remove"),
+    path("profile/", views.ProfileView.as_view(), name="profile"),
+    path("avatar/", views.AvatarUploadView.as_view(), name="avatar-upload"),
+    path("chat-background/", views.ChatBackgroundUploadView.as_view(), name="chat-background-upload"),
+    path("privacy/", views.PrivacySettingsView.as_view(), name="privacy-settings"),
+    path("blocked/", views.BlockedUsersView.as_view(), name="blocked-list"),
+    path("block/", views.BlockUserView.as_view(), name="block-user"),
+    path("unblock/", views.UnblockUserView.as_view(), name="unblock-user"),
+    path("delete-account/", views.DeleteAccountView.as_view(), name="delete-account"),
+    path("directory/", views.UserDirectoryView.as_view(), name="user-directory"),
+    path("friends/", views.FriendsListView.as_view(), name="friends-list"),
+    path("friends/add/", views.AddFriendView.as_view(), name="friends-add"),
+    path("friends/remove/", views.RemoveFriendView.as_view(), name="friends-remove"),
+    path("people-you-may-know/", views.PeopleYouMayKnowView.as_view(), name="people-you-may-know"),
+    path("profile/<str:username>/", views.PublicUserProfileView.as_view(), name="public-profile"),
+    path("guest/", views.GuestSessionView.as_view(), name="guest"),
+    path("users/", views.UserManagementViewSet.as_view({"get": "list"}), name="users-list"),
+    path("users/<int:pk>/", views.UserManagementViewSet.as_view({"get": "retrieve", "patch": "partial_update"}), name="users-detail"),
+    path("audit-logs/", views.AuditLogListView.as_view(), name="audit-logs"),
+]

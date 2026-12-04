@@ -1,0 +1,318 @@
+function getCookie(name) {
+  const match = document.cookie.match(new RegExp(`(^|;\\s*)${name}=([^;]*)`));
+  return match ? decodeURIComponent(match[2]) : "";
+}
+
+async function ensureCsrf() {
+  let token = getCookie("csrftoken");
+  if (!token) {
+    await fetch("/api/v1/auth/csrf/", { credentials: "include" });
+    token = getCookie("csrftoken");
+  }
+  return token;
+}
+
+async function request(url, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const headers = {
+    Accept: "application/json",
+    ...(options.headers || {}),
+  };
+  if (method !== "GET" && method !== "HEAD") {
+    headers["X-CSRFToken"] = await ensureCsrf();
+    if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
+      headers["Content-Type"] = "application/json";
+    }
+  }
+  const resp = await fetch(url, {
+    ...options,
+    credentials: "include",
+    headers,
+  });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok || json.success === false) {
+    const firstErr = Array.isArray(json.errors) && json.errors[0]?.message ? json.errors[0].message : "";
+    throw new Error(json.message || firstErr || `Request failed (${resp.status})`);
+  }
+  return json.data;
+}
+
+export function sendOfflineBeacon() {
+  try {
+    const token = getCookie("csrftoken");
+    fetch("/api/v1/auth/presence/", {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { "X-CSRFToken": token } : {}),
+      },
+      body: JSON.stringify({ offline: true }),
+    }).catch(() => {});
+  } catch {
+    // ignore beacon errors on page unload
+  }
+}
+
+export const api = {
+  // Auth & Profile
+  getSession: () => request("/api/v1/auth/session/"),
+  pingPresence: (offline = false) =>
+    request("/api/v1/auth/presence/", { method: "POST", body: JSON.stringify({ offline }) }),
+  login: (identifier, password) =>
+    request("/api/v1/auth/login/", { method: "POST", body: JSON.stringify({ identifier, password }) }),
+  register: (payload) =>
+    request("/api/v1/auth/register/", { method: "POST", body: JSON.stringify(payload) }),
+  verifyEmail: (token) =>
+    request("/api/v1/auth/verify-email/", { method: "POST", body: JSON.stringify({ token }) }),
+  resendVerification: (email) =>
+    request("/api/v1/auth/resend-verification/", { method: "POST", body: JSON.stringify({ email }) }),
+  requestPasswordReset: (email) =>
+    request("/api/v1/auth/password-reset/", { method: "POST", body: JSON.stringify({ email }) }),
+  googleConfig: () => request("/api/v1/auth/google/config/"),
+  googleLogin: (credential) =>
+    request("/api/v1/auth/google/", { method: "POST", body: JSON.stringify({ credential }) }),
+  getProfile: () => request("/api/v1/auth/profile/"),
+  updateProfile: (payload) =>
+    request("/api/v1/auth/profile/", { method: "PATCH", body: JSON.stringify(payload) }),
+  uploadAvatar: (file) => {
+    const fd = new FormData();
+    fd.append("avatar", file);
+    return request("/api/v1/auth/avatar/", { method: "POST", body: fd });
+  },
+  uploadChatBackground: (file) => {
+    const fd = new FormData();
+    fd.append("chat_background", file);
+    return request("/api/v1/auth/chat-background/", { method: "POST", body: fd });
+  },
+  removeChatBackground: () =>
+    request("/api/v1/auth/chat-background/", { method: "DELETE" }),
+  logout: () => request("/api/v1/auth/logout/", { method: "POST" }),
+  deleteAccount: (confirm) =>
+    request("/api/v1/auth/delete-account/", {
+      method: "POST",
+      body: JSON.stringify({ confirm }),
+    }),
+  getDirectory: (q = "", filter = "all") =>
+    request(`/api/v1/auth/directory/?q=${encodeURIComponent(q)}&filter=${filter}`),
+  getBlocked: () => request("/api/v1/auth/blocked/"),
+  blockUser: (username) =>
+    request("/api/v1/auth/block/", { method: "POST", body: JSON.stringify({ username }) }),
+  unblockUser: (username) =>
+    request("/api/v1/auth/unblock/", { method: "POST", body: JSON.stringify({ username }) }),
+  changePassword: (current_password, new_password, new_password_confirm) =>
+    request("/api/v1/auth/password-change/", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password, new_password_confirm }),
+    }),
+  changeUsername: (new_username) =>
+    request("/api/v1/auth/change-username/", {
+      method: "POST",
+      body: JSON.stringify({ new_username }),
+    }),
+  getContacts: () => request("/api/v1/auth/contacts/"),
+  saveContact: (username, nickname = "") =>
+    request("/api/v1/auth/contacts/save/", {
+      method: "POST",
+      body: JSON.stringify({ username, nickname }),
+    }),
+  hideContact: (username, is_hidden = true) =>
+    request("/api/v1/auth/contacts/hide/", {
+      method: "POST",
+      body: JSON.stringify({ username, is_hidden }),
+    }),
+  removeContact: (username) =>
+    request("/api/v1/auth/contacts/remove/", {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    }),
+  getFriends: () => request("/api/v1/auth/friends/"),
+  addFriend: (username) =>
+    request("/api/v1/auth/friends/add/", {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    }),
+  removeFriend: (username) =>
+    request("/api/v1/auth/friends/remove/", {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    }),
+  getPeopleYouMayKnow: (q = "") =>
+    request(`/api/v1/auth/people-you-may-know/${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+
+  // Admin Users Management & Control Center APIs
+  getAdminUsers: (q = "") =>
+    request(`/api/v1/auth/users/${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  updateAdminUser: (id, payload) =>
+    request(`/api/v1/auth/users/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  adminGetOverview: () => request("/api/v1/messages/admin/activity-overview/"),
+  adminGetThreads: (type = "all", q = "") =>
+    request(`/api/v1/messages/admin/threads/?type=${encodeURIComponent(type)}&q=${encodeURIComponent(q)}`),
+  adminGetThreadDetail: (id) => request(`/api/v1/messages/admin/threads/${id}/`),
+  adminManageGroup: (id, payload) =>
+    request(`/api/v1/messages/admin/groups/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  adminDeleteGroup: (id) =>
+    request(`/api/v1/messages/admin/groups/${id}/`, { method: "DELETE" }),
+  adminGetAiSessions: (q = "") =>
+    request(`/api/v1/chat/admin/sessions/${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  adminGetAiSessionDetail: (publicId) => request(`/api/v1/chat/admin/sessions/${publicId}/`),
+  adminGetRecycleBin: () => request("/api/v1/messages/admin/recycle-bin/"),
+  adminGetRecycleDetail: (kind, itemId) =>
+    request(`/api/v1/messages/admin/recycle-bin/${encodeURIComponent(kind)}/${encodeURIComponent(itemId)}/`),
+  adminRestoreRecycle: (kind, itemId) =>
+    request(`/api/v1/messages/admin/recycle-bin/${encodeURIComponent(kind)}/${encodeURIComponent(itemId)}/restore/`, {
+      method: "POST",
+    }),
+  adminPurgeRecycle: (kind, itemId) =>
+    request(`/api/v1/messages/admin/recycle-bin/${encodeURIComponent(kind)}/${encodeURIComponent(itemId)}/purge/`, {
+      method: "DELETE",
+    }),
+
+  // Departments & Admin Quizzes
+  getDepartments: () => request("/api/v1/quizzes/departments/"),
+  adminGetDepartments: () => request("/api/v1/quizzes/admin/departments/"),
+  adminCreateDepartment: (payload) =>
+    request("/api/v1/quizzes/admin/departments/", { method: "POST", body: JSON.stringify(payload) }),
+  adminDeleteDepartment: (id) =>
+    request(`/api/v1/quizzes/admin/departments/${id}/`, { method: "DELETE" }),
+  adminGetQuizzes: () => request("/api/v1/quizzes/admin/quizzes/"),
+  adminCreateQuiz: (payload) =>
+    request("/api/v1/quizzes/admin/quizzes/", { method: "POST", body: JSON.stringify(payload) }),
+  adminDeleteQuiz: (id) =>
+    request(`/api/v1/quizzes/admin/quizzes/${id}/`, { method: "DELETE" }),
+  adminGetCourses: () => request("/api/v1/quizzes/admin/courses/"),
+  adminCreateCourse: (payload) =>
+    request("/api/v1/quizzes/admin/courses/", { method: "POST", body: JSON.stringify(payload) }),
+  adminDeleteCourse: (id) =>
+    request(`/api/v1/quizzes/admin/courses/${id}/`, { method: "DELETE" }),
+  adminGetCourseUnits: () => request("/api/v1/quizzes/admin/units/"),
+  adminCreateCourseUnit: (payload) =>
+    request("/api/v1/quizzes/admin/units/", { method: "POST", body: JSON.stringify(payload) }),
+  adminDeleteCourseUnit: (id) =>
+    request(`/api/v1/quizzes/admin/units/${id}/`, { method: "DELETE" }),
+  adminGenerateDailyQuizzes: (payload = {}) =>
+    request("/api/v1/quizzes/admin/generate-daily/", { method: "POST", body: JSON.stringify(payload) }),
+  adminGetQuizActivity: (campus = "all") =>
+    request(`/api/v1/quizzes/admin/activity/?campus=${encodeURIComponent(campus)}`),
+
+  // AI Chatbot (requires login; old sessions preserved)
+  getChatSessions: () => request("/api/v1/chat/sessions/"),
+  getChatSessionMessages: (publicId) => request(`/api/v1/chat/sessions/${publicId}/messages/`),
+  sendChatMessage: (message, sessionId = null) =>
+    request("/api/v1/chat/message/", {
+      method: "POST",
+      body: JSON.stringify(sessionId ? { message, session_id: sessionId } : { message }),
+    }),
+  renameChatSession: (publicId, title) =>
+    request(`/api/v1/chat/sessions/${publicId}/`, { method: "PATCH", body: JSON.stringify({ title }) }),
+  deleteChatSession: (publicId) =>
+    request(`/api/v1/chat/sessions/${publicId}/`, { method: "DELETE" }),
+  sendChatFeedback: (message_id, rating) =>
+    request("/api/v1/feedback/", { method: "POST", body: JSON.stringify({ message_id, rating }) }),
+
+  // Departments, Courses, Course Units & AI Daily Quizzes
+  getQuizCatalog: () => request("/api/v1/quizzes/catalog/"),
+  generateDailyQuiz: (payload = {}) =>
+    request("/api/v1/quizzes/daily/generate/", { method: "POST", body: JSON.stringify(payload) }),
+  getQuizzes: (campus = "all", extra = {}) => {
+    const params = new URLSearchParams();
+    params.set("campus", campus || "all");
+    if (extra.department) params.set("department", extra.department);
+    if (extra.course_id) params.set("course_id", extra.course_id);
+    if (extra.course_unit_id) params.set("course_unit_id", extra.course_unit_id);
+    if (extra.daily) params.set("daily", "1");
+    return request(`/api/v1/quizzes/?${params.toString()}`);
+  },
+  getQuizDetail: (id) => request(`/api/v1/quizzes/${id}/`),
+  submitQuiz: (id, answers, campus) =>
+    request(`/api/v1/quizzes/${id}/submit/`, {
+      method: "POST",
+      body: JSON.stringify({ answers, campus }),
+    }),
+  getMyQuizAttempts: () => request("/api/v1/quizzes/my-attempts/"),
+  getQuizLeaderboard: () => request("/api/v1/quizzes/leaderboard/"),
+
+  // Messenger Threads & Messages
+  getThreads: () => request("/api/v1/messages/threads/"),
+  startThread: (recipient_username, message, thread_type = "DIRECT") =>
+    request("/api/v1/messages/start/", {
+      method: "POST",
+      body: JSON.stringify({ recipient_username, message, thread_type }),
+    }),
+  createGroup: (payload) =>
+    request("/api/v1/messages/threads/create-group/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getGroupInvites: () => request("/api/v1/messages/group-invites/"),
+  respondGroupInvite: (inviteId, action) =>
+    request(`/api/v1/messages/group-invites/${inviteId}/respond/`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }),
+  getMessages: (threadId) => request(`/api/v1/messages/threads/${threadId}/`),
+  sendMessage: (threadId, payload) => {
+    if (payload.attachment) {
+      const fd = new FormData();
+      if (payload.body) fd.append("body", payload.body);
+      if (payload.message_type) fd.append("message_type", payload.message_type);
+      if (payload.metadata) fd.append("metadata", JSON.stringify(payload.metadata));
+      fd.append("attachment", payload.attachment);
+      return request(`/api/v1/messages/threads/${threadId}/send/`, { method: "POST", body: fd });
+    }
+    return request(`/api/v1/messages/threads/${threadId}/send/`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  markRead: (threadId) =>
+    request(`/api/v1/messages/threads/${threadId}/mark-read/`, { method: "POST" }),
+  updateThreadPrefs: (threadId, prefs) =>
+    request(`/api/v1/messages/threads/${threadId}/preferences/`, {
+      method: "POST",
+      body: JSON.stringify(prefs),
+    }),
+  deleteThread: (threadId, permanent = false) =>
+    request(`/api/v1/messages/threads/${threadId}/delete/${permanent ? "?permanent=true" : ""}`, {
+      method: "DELETE",
+    }),
+  updateThreadSettings: (threadId, payload) =>
+    request(`/api/v1/messages/threads/${threadId}/settings/`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  toggleStar: (messageId) =>
+    request(`/api/v1/messages/messages/${messageId}/star/`, { method: "POST" }),
+  votePoll: (messageId, option_index) =>
+    request(`/api/v1/messages/messages/${messageId}/vote/`, {
+      method: "POST",
+      body: JSON.stringify({ option_index }),
+    }),
+  getStarred: () => request("/api/v1/messages/starred/"),
+  getResources: () => request("/api/v1/messages/resources/"),
+  getMedia: () => request("/api/v1/messages/media/"),
+  searchMessages: (q) => request(`/api/v1/messages/search/?q=${encodeURIComponent(q)}`),
+
+  setTyping: (threadId, is_typing) =>
+    request(`/api/v1/messages/threads/${threadId}/typing/`, {
+      method: "POST",
+      body: JSON.stringify({ is_typing }),
+    }),
+  getTyping: (threadId) => request(`/api/v1/messages/threads/${threadId}/typing/`),
+  getAudioRooms: () => request("/api/v1/messages/audio-rooms/"),
+  audioRoomAction: (threadId, action, announce = false) =>
+    request(`/api/v1/messages/threads/${threadId}/audio-room/`, {
+      method: "POST",
+      body: JSON.stringify({ action, announce }),
+    }),
+
+  getNotifications: () => request("/api/v1/notifications/"),
+  markNotificationRead: (id) =>
+    request(`/api/v1/notifications/${id}/read/`, { method: "POST" }),
+  getSystemAlerts: () => request("/api/v1/notifications/system-alerts/"),
+  adminSendNotification: (payload) =>
+    request("/api/v1/notifications/admin/send/", { method: "POST", body: JSON.stringify(payload) }),
+  adminGetSentAlerts: () => request("/api/v1/notifications/admin/sent/"),
+};

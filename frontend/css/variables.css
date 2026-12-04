@@ -1,0 +1,88 @@
+/* KU Connect design tokens.
+   Colours are PLACEHOLDERS inspired by a navy-and-gold academic look. Replace the
+   --brand-* values with Kampala University's official palette once supplied. */
+:root {
+  --brand-navy: #12306b;
+  --brand-gold: #e3a71b;
+
+  --bg: #eef2f8;
+  --bg-glow-1: rgba(58, 104, 216, 0.16);
+  --bg-glow-2: rgba(227, 167, 27, 0.12);
+  --surface: #ffffff;
+  --glass: rgba(255, 255, 255, 0.64);
+  --glass-strong: rgba(255, 255, 255, 0.86);
+  --ink: #0e1b33;
+  --muted: #55627a;
+  --border: rgba(14, 27, 51, 0.12);
+  --primary: var(--brand-navy);
+  --on-primary: #ffffff;
+  --accent: var(--brand-gold);
+  --on-accent: #0e1b33;
+  --focus: #1d5fbf;
+  --success: #137a4b;
+  --warning: #8a5a00;
+  --danger: #b42318;
+  --info: #1d5fbf;
+
+  --neu-raised: 6px 6px 14px rgba(14, 27, 51, 0.12), -6px -6px 14px rgba(255, 255, 255, 0.9);
+  --neu-pressed: inset 4px 4px 9px rgba(14, 27, 51, 0.14), inset -4px -4px 9px rgba(255, 255, 255, 0.9);
+  --glass-shadow: 0 10px 30px rgba(14, 27, 51, 0.1);
+
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+
+  --text-sm: clamp(0.8125rem, 0.79rem + 0.1vw, 0.875rem);
+  --text-base: clamp(1rem, 0.97rem + 0.15vw, 1.0625rem);
+  --text-lg: clamp(1.125rem, 1.05rem + 0.4vw, 1.3125rem);
+  --text-xl: clamp(1.375rem, 1.2rem + 0.9vw, 1.875rem);
+  --text-2xl: clamp(1.875rem, 1.4rem + 2.4vw, 3.25rem);
+
+  --space-1: 0.25rem; --space-2: 0.5rem; --space-3: 0.75rem; --space-4: 1rem;
+  --space-5: 1.5rem; --space-6: 2rem; --space-7: 3rem; --space-8: 4.5rem;
+  --radius-sm: 0.5rem; --radius-md: 0.875rem; --radius-lg: 1.25rem; --radius-pill: 999px;
+
+  --z-nav: 20; --z-drawer: 40; --z-modal: 60; --z-toast: 80;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-fast: 120ms; --dur: 220ms;
+  --sidebar-w: 17rem;
+  --bottom-nav-h: 3.75rem;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0a1226;
+  --bg-glow-1: rgba(58, 104, 216, 0.22);
+  --bg-glow-2: rgba(227, 167, 27, 0.07);
+  --surface: #121c36;
+  --glass: rgba(22, 33, 62, 0.62);
+  --glass-strong: rgba(22, 33, 62, 0.88);
+  --ink: #e8eefb;
+  --muted: #9fb0cf;
+  --border: rgba(160, 185, 255, 0.16);
+  --primary: #3a68d8;
+  --focus: #8fb0ff;
+  --success: #4cc38a;
+  --warning: #f0b84a;
+  --danger: #ff8a7f;
+  --info: #8fb0ff;
+  --neu-raised: 6px 6px 14px rgba(0, 0, 0, 0.5), -4px -4px 12px rgba(90, 120, 200, 0.1);
+  --neu-pressed: inset 4px 4px 9px rgba(0, 0, 0, 0.55), inset -3px -3px 8px rgba(90, 120, 200, 0.1);
+  --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+
+/* System preference applies only when the person has not chosen a theme. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    --bg: #0a1226; --bg-glow-1: rgba(58, 104, 216, 0.22); --bg-glow-2: rgba(227, 167, 27, 0.07);
+    --surface: #121c36; --glass: rgba(22, 33, 62, 0.62); --glass-strong: rgba(22, 33, 62, 0.88);
+    --ink: #e8eefb; --muted: #9fb0cf; --border: rgba(160, 185, 255, 0.16);
+    --primary: #3a68d8; --focus: #8fb0ff; --success: #4cc38a; --warning: #f0b84a;
+    --danger: #ff8a7f; --info: #8fb0ff;
+    --neu-raised: 6px 6px 14px rgba(0, 0, 0, 0.5), -4px -4px 12px rgba(90, 120, 200, 0.1);
+    --neu-pressed: inset 4px 4px 9px rgba(0, 0, 0, 0.55), inset -3px -3px 8px rgba(90, 120, 200, 0.1);
+    --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root { --border: currentColor; --muted: var(--ink); }
+}

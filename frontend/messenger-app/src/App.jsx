@@ -1,0 +1,965 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Bot,
+  Home,
+  LogOut,
+  Menu,
+  MessageSquare,
+  MoreVertical,
+  Trophy,
+  User,
+  X,
+} from "lucide-react";
+import { api, sendOfflineBeacon } from "./api";
+import { AppSideNav } from "./components/AppSideNav";
+import { AskAiPopup } from "./components/AskAiPopup";
+import { ChatWorkspace } from "./components/ChatWorkspace";
+import {
+  ChangePasswordModal,
+  ChangeUsernameModal,
+  ContactsModal,
+} from "./components/MessengerActionModals";
+import { MessengerTopNav } from "./components/MessengerTopNav";
+import { OnboardingModal } from "./components/OnboardingModal";
+import {
+  GlobalSearchModal,
+  NewChatModal,
+  NewGroupModal,
+  SectionPanel,
+  ThreadSettingsModal,
+} from "./components/SecondaryModals";
+import { SettingsModal } from "./components/SettingsModal";
+import { ThreadListPane } from "./components/ThreadListPane";
+import { DEFAULT_PREFS } from "./constants";
+import { AdminDashboard } from "./pages/AdminDashboard";
+import { AuthPage } from "./pages/AuthPage";
+import { ChatbotPage } from "./pages/ChatbotPage";
+import { HomePage } from "./pages/HomePage";
+import { ProfilePage } from "./pages/ProfilePage";
+import { QuizzesPage } from "./pages/QuizzesPage";
+import { playChime, speakText } from "./utils/audio";
+
+export function App() {
+  const [route, setRoute] = useState(() => window.location.pathname || "/");
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [profile, setProfile] = useState(null);
+  const [prefs, setPrefs] = useState(DEFAULT_PREFS);
+
+  // Messenger state
+  const [threads, setThreads] = useState([]);
+  const [groupInvites, setGroupInvites] = useState([]);
+  const [contacts, setContacts] = useState([]);
+  const [friends, setFriends] = useState([]);
+  const [systemAlerts, setSystemAlerts] = useState([]);
+  const [activeThreadId, setActiveThreadId] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [typingUsers, setTypingUsers] = useState([]);
+
+  const [activeSection, setActiveSection] = useState("all");
+  const [browsePanel, setBrowsePanel] = useState(false);
+  const [dashNavOpen, setDashNavOpen] = useState(false);
+  const [topMenuOpen, setTopMenuOpen] = useState(false);
+  const [chatSessions, setChatSessions] = useState([]);
+  const [activeChatSessionId, setActiveChatSessionId] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [mobileShowChat, setMobileShowChat] = useState(false);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState("theme");
+  const [askAiOpen, setAskAiOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [changeUsernameOpen, setChangeUsernameOpen] = useState(false);
+  const [contactsModalMode, setContactsModalMode] = useState(null);
+  const [toastMessage, setToastMessage] = useState("");
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [threadSettingsOpen, setThreadSettingsOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [deleteThreadTarget, setDeleteThreadTarget] = useState(null);
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
+
+  const lastMsgIdRef = useRef(null);
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((msg) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(""), 3200);
+  }, []);
+
+  const navigate = useCallback((path) => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+    setRoute(path.split("?")[0]);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setRoute(window.location.pathname || "/");
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  // Theme application
+  useEffect(() => {
+    const root = document.documentElement;
+    const apply = (dark) => root.classList.toggle("dark", dark);
+    if (prefs.theme === "dark") {
+      apply(true);
+    } else if (prefs.theme === "light") {
+      apply(false);
+    } else {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      apply(mq.matches);
+      const handler = (e) => apply(e.matches);
+      mq.addEventListener("change", handler);
+      return () => mq.removeEventListener("change", handler);
+    }
+  }, [prefs.theme]);
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      const sess = await api.getSession();
+      if (!sess.authenticated) {
+        setAuthenticated(false);
+        setProfile(null);
+        setAuthChecked(true);
+        return;
+      }
+      setAuthenticated(true);
+      const prof = await api.getProfile();
+      setProfile(prof);
+      setPrefs({ ...DEFAULT_PREFS, ...(prof.preferences || {}) });
+      if (["ADMIN", "SUPERADMIN"].includes(prof?.role)) {
+        return;
+      }
+      const threadList = await api.getThreads();
+      setThreads(threadList);
+      if (threadList.length > 0 && !activeThreadId) {
+        setActiveThreadId(threadList[0].id);
+      }
+      api
+        .getGroupInvites()
+        .then(setGroupInvites)
+        .catch(() => {});
+      api
+        .getContacts()
+        .then(setContacts)
+        .catch(() => {});
+      api
+        .getFriends()
+        .then(setFriends)
+        .catch(() => {});
+      api
+        .getSystemAlerts()
+        .then(setSystemAlerts)
+        .catch(() => {});
+      api
+        .getChatSessions()
+        .then((data) => setChatSessions(Array.isArray(data) ? data : data?.results || []))
+        .catch(() => {});
+    } catch {
+      setAuthenticated(false);
+    } finally {
+      setAuthChecked(true);
+    }
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    loadBootstrap();
+  }, [loadBootstrap]);
+
+  // System-managed Online / Offline heartbeat
+  useEffect(() => {
+    if (!authenticated) return;
+    const pingOnline = () => {
+      if (document.visibilityState === "visible") {
+        api.pingPresence(false).catch(() => {});
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        api.pingPresence(false).catch(() => {});
+      }
+    };
+    const handleOfflineNet = () => {
+      api.pingPresence(true).catch(() => {});
+    };
+
+    pingOnline();
+    const timer = setInterval(pingOnline, 30000);
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("online", pingOnline);
+    window.addEventListener("offline", handleOfflineNet);
+    window.addEventListener("pagehide", sendOfflineBeacon);
+    window.addEventListener("beforeunload", sendOfflineBeacon);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("online", pingOnline);
+      window.removeEventListener("offline", handleOfflineNet);
+      window.removeEventListener("pagehide", sendOfflineBeacon);
+      window.removeEventListener("beforeunload", sendOfflineBeacon);
+    };
+  }, [authenticated]);
+
+  const activeThread = threads.find((t) => t.id === activeThreadId) || null;
+
+  const loadMessages = useCallback(
+    async (threadId, markAsRead = false) => {
+      try {
+        const list = await api.getMessages(threadId);
+        const prevLastId = lastMsgIdRef.current;
+        const newest = list[list.length - 1];
+        if (newest && prevLastId && newest.id > prevLastId && newest.sender_username !== profile?.username) {
+          const thr = threads.find((t) => t.id === threadId);
+          if (!thr?.is_muted) {
+            if (prefs.sound_alerts) playChime();
+            if (prefs.desktop_alerts && "Notification" in window && Notification.permission === "granted") {
+              new Notification(newest.sender_name, { body: newest.body || "Sent an attachment" });
+            }
+          }
+          const autoRead = thr?.tts_auto_read ?? prefs.auto_read_tts;
+          if (autoRead && newest.body) {
+            speakText(newest.body, { rate: thr?.tts_speed || prefs.tts_speed, voiceName: prefs.tts_voice });
+          }
+        }
+        if (newest) lastMsgIdRef.current = newest.id;
+        setMessages(list);
+        if (markAsRead) {
+          await api.markRead(threadId);
+          setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, unread_count: 0 } : t)));
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    },
+    [profile?.username, prefs, threads]
+  );
+
+  useEffect(() => {
+    if (!authenticated || !activeThreadId) return;
+    lastMsgIdRef.current = null;
+    loadMessages(activeThreadId, true);
+  }, [authenticated, activeThreadId]);
+
+  useEffect(() => {
+    if (!authenticated || (route !== "/messages" && route !== "/messager")) return;
+    const msgTimer = setInterval(() => {
+      api.getThreads().then(setThreads).catch(() => {});
+      api.getGroupInvites().then(setGroupInvites).catch(() => {});
+      if (activeThreadId) {
+        loadMessages(activeThreadId, true);
+      }
+    }, 2000);
+    return () => clearInterval(msgTimer);
+  }, [authenticated, activeThreadId, route, loadMessages]);
+
+  useEffect(() => {
+    if (!authenticated || !activeThreadId || (route !== "/messages" && route !== "/messager")) {
+      setTypingUsers([]);
+      return;
+    }
+    const fetchTyping = () => {
+      api.getTyping(activeThreadId).then((res) => setTypingUsers(res.typing || [])).catch(() => {});
+    };
+    fetchTyping();
+    const typingTimer = setInterval(fetchTyping, 1200);
+    return () => clearInterval(typingTimer);
+  }, [authenticated, activeThreadId, route]);
+
+  const handleUpdatePrefs = async (patch) => {
+    const next = { ...prefs, ...patch };
+    setPrefs(next);
+    const updated = await api.updateProfile({ preferences: next });
+    setProfile(updated);
+  };
+
+  const handleUpdateProfile = async (patch) => {
+    const updated = await api.updateProfile(patch);
+    setProfile(updated);
+  };
+
+  const handleSendMessage = async (payload) => {
+    if (!activeThreadId) return;
+    const res = await api.sendMessage(activeThreadId, payload);
+    setMessages((prev) => {
+      const next = [...prev, res.message];
+      if (res.ai_reply) next.push(res.ai_reply);
+      return next;
+    });
+    api.getThreads().then(setThreads).catch(() => {});
+  };
+
+  const handleConfirmDeleteThread = async () => {
+    if (!deleteThreadTarget) return;
+    await api.deleteThread(deleteThreadTarget.id);
+    setThreads((prev) => prev.filter((t) => t.id !== deleteThreadTarget.id));
+    if (activeThreadId === deleteThreadTarget.id) {
+      setActiveThreadId(null);
+      setMessages([]);
+    }
+    setDeleteThreadTarget(null);
+  };
+
+  const handleLogoutConfirmed = async () => {
+    await api.logout();
+    setAuthenticated(false);
+    setProfile(null);
+    setThreads([]);
+    setMessages([]);
+    setActiveThreadId(null);
+    setLogoutModalOpen(false);
+    setSettingsOpen(false);
+    navigate("/login");
+  };
+
+  if (!authChecked) {
+    return (
+      <div style={{ display: "flex", height: "100vh", alignItems: "center", justifyContent: "center" }}>
+        <span style={{ fontSize: "14px", color: "var(--text-muted)" }}>Loading KUCONNECT AI...</span>
+      </div>
+    );
+  }
+
+  // Public Routes
+  if (route === "/" || route === "/home") {
+    return <HomePage authenticated={authenticated} user={profile} onNavigate={navigate} />;
+  }
+
+  if (route === "/login" || route === "/register" || route === "/verify-email") {
+    if (authenticated && route !== "/verify-email") {
+      navigate("/chatbot");
+      return null;
+    }
+    return (
+      <AuthPage
+        initialTab={route === "/register" ? "signup" : "login"}
+        onNavigate={navigate}
+        onAuthSuccess={async () => {
+          await loadBootstrap();
+          navigate("/chatbot");
+        }}
+      />
+    );
+  }
+
+  // Protected Routes: Chatbot, Messenger, Quizzes, Profile, Admin
+  if (!authenticated) {
+    return (
+      <AuthPage
+        initialTab="login"
+        onNavigate={navigate}
+        onAuthSuccess={async () => {
+          await loadBootstrap();
+          navigate(route || "/chatbot");
+        }}
+      />
+    );
+  }
+
+  const isAdmin = ["ADMIN", "SUPERADMIN"].includes(profile?.role);
+
+  // Admin Control Center (strictly separate from regular user dashboard, read-only for chats)
+  if (isAdmin) {
+    return <AdminDashboard profile={profile} onLogoutConfirmed={handleLogoutConfirmed} />;
+  }
+
+  const dismissSystemAlert = async (alertId) => {
+    setSystemAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    api.markNotificationRead(alertId).catch(() => {});
+  };
+
+  const handleAddFriendUser = async (username) => {
+    await api.addFriend(username);
+    const list = await api.getFriends().catch(() => []);
+    setFriends(list);
+    showToast(`Added @${username} to Friends`);
+  };
+
+  const needsOnboarding = Boolean(authenticated && profile && !profile.onboarding_completed);
+
+  const refreshChatSessions = () => {
+    api
+      .getChatSessions()
+      .then((data) => setChatSessions(Array.isArray(data) ? data : data?.results || []))
+      .catch(() => {});
+  };
+
+  const handleDeleteChatSession = async (publicId) => {
+    await api.deleteChatSession(publicId);
+    setChatSessions((prev) => prev.filter((s) => s.public_id !== publicId));
+    if (activeChatSessionId === publicId) {
+      setActiveChatSessionId(null);
+    }
+  };
+
+  const handleClearCache = () => {
+    Object.keys(localStorage).forEach((k) => {
+      if (k.startsWith("ku_chat_cache_")) localStorage.removeItem(k);
+    });
+    showToast("Chat cache cleared");
+  };
+
+  const refreshContacts = async () => {
+    const list = await api.getContacts();
+    setContacts(list);
+  };
+
+  const handleSaveContactUser = async (username) => {
+    await api.saveContact(username);
+    await refreshContacts();
+    showToast(`Saved @${username} to contacts`);
+  };
+
+  const handleHideContactUser = async (username) => {
+    await api.hideContact(username, true);
+    await refreshContacts();
+    showToast(`Hidden @${username}`);
+  };
+
+  const handleRespondGroupInvite = async (inviteId, action) => {
+    const res = await api.respondGroupInvite(inviteId, action);
+    setGroupInvites((prev) => prev.filter((inv) => inv.id !== inviteId));
+    if (action === "accept" && res?.thread) {
+      const updated = await api.getThreads();
+      setThreads(updated);
+      setActiveThreadId(res.thread.id);
+      setActiveSection("groups");
+      setBrowsePanel(false);
+      setMobileShowChat(true);
+      showToast(`Joined ${res.thread.title}`);
+    } else {
+      showToast("Group invitation declined");
+    }
+  };
+
+  // Messenger Route
+  if (route === "/messages" || route === "/messager") {
+    const unreadTotal = threads.reduce((sum, t) => sum + (t.unread_count || 0), 0);
+    const unreadThreadsCount = threads.filter((t) => !t.is_archived && (t.unread_count || 0) > 0).length;
+    const markedCount = threads.filter((t) => !t.is_archived && t.is_marked).length;
+    const favouritesCount = threads.filter((t) => !t.is_archived && (t.is_favourite || (t.message_count || 0) >= 2)).length;
+    const hiddenUsernames = new Set(contacts.filter((c) => c.is_hidden).map((c) => c.username));
+    const friendUsernames = new Set(friends.map((f) => f.username));
+
+    const showCollectionView =
+      activeSection === "media" ||
+      ((activeSection === "starred" || activeSection === "classmates" || activeSection === "friends") &&
+        (browsePanel || !activeThreadId));
+
+    return (
+      <div className="msg-shell">
+        {systemAlerts.length > 0 && (
+          <div className="ku-system-alert-banner">
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+              <AlertTriangle size={15} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <strong>[{systemAlerts[0].category.replace("_", " ")}]</strong> {systemAlerts[0].title}: {systemAlerts[0].message}
+              </span>
+            </div>
+            <button type="button" onClick={() => dismissSystemAlert(systemAlerts[0].id)} className="msg-icon-btn" style={{ color: "#fff", width: "24px", height: "24px" }}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
+        <MessengerTopNav
+          activeSection={activeSection}
+          onSelectSection={(sec) => {
+            setActiveSection(sec);
+            setMobileShowChat(false);
+            setBrowsePanel(["media", "starred", "classmates", "friends"].includes(sec));
+          }}
+          unreadTotal={unreadTotal}
+          unreadThreadsCount={unreadThreadsCount}
+          pendingInvitesCount={groupInvites.length}
+          markedCount={markedCount}
+          friendsCount={friends.length}
+          favouritesCount={favouritesCount}
+          onOpenAskAi={() => setAskAiOpen(true)}
+          onOpenSettings={(tab = "profile") => {
+            setSettingsTab(tab);
+            setSettingsOpen(true);
+          }}
+          onClearCache={handleClearCache}
+          onOpenChangePassword={() => setChangePasswordOpen(true)}
+          onOpenChangeUsername={() => setChangeUsernameOpen(true)}
+          onOpenContactsModal={(mode) => setContactsModalMode(mode)}
+          onSaveActiveContact={() => {
+            if (
+              activeThread &&
+              activeThread.thread_type !== "GROUP" &&
+              activeThread.thread_type !== "CAMPUS_CHANNEL" &&
+              activeThread.recipient?.username
+            ) {
+              handleSaveContactUser(activeThread.recipient.username);
+            } else {
+              setContactsModalMode("add");
+            }
+          }}
+          onNavigate={navigate}
+          onRequestLogout={() => setLogoutModalOpen(true)}
+        />
+
+        <div className="msg-body">
+          <ThreadListPane
+            threads={threads}
+            groupInvites={groupInvites}
+            hiddenUsernames={hiddenUsernames}
+            friendUsernames={friendUsernames}
+            activeThreadId={activeThreadId}
+            activeSection={activeSection}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            onSelectThread={(t) => {
+              setActiveThreadId(t.id);
+              setBrowsePanel(false);
+              setMobileShowChat(true);
+              if (activeSection === "media") {
+                setActiveSection("all");
+              }
+            }}
+            onRespondGroupInvite={handleRespondGroupInvite}
+            onOpenNewChat={() => setNewChatOpen(true)}
+            onOpenNewGroup={() => setNewGroupOpen(true)}
+            onMuteThread={async (t) => {
+              await api.updateThreadPrefs(t.id, { is_muted: !t.is_muted });
+              setThreads((prev) => prev.map((x) => (x.id === t.id ? { ...x, is_muted: !t.is_muted } : x)));
+            }}
+            onPinThread={async (t) => {
+              await api.updateThreadPrefs(t.id, { is_pinned: !t.is_pinned });
+              api.getThreads().then(setThreads);
+            }}
+            onMarkThread={async (t) => {
+              await api.updateThreadPrefs(t.id, { is_marked: !t.is_marked });
+              setThreads((prev) => prev.map((x) => (x.id === t.id ? { ...x, is_marked: !t.is_marked } : x)));
+            }}
+            onFavouriteThread={async (t) => {
+              await api.updateThreadPrefs(t.id, { is_favourite: !t.is_favourite });
+              setThreads((prev) => prev.map((x) => (x.id === t.id ? { ...x, is_favourite: !t.is_favourite } : x)));
+            }}
+            onArchiveThread={async (t) => {
+              await api.updateThreadPrefs(t.id, { is_archived: !t.is_archived });
+              setThreads((prev) => prev.map((x) => (x.id === t.id ? { ...x, is_archived: !t.is_archived } : x)));
+            }}
+            onSaveContact={handleSaveContactUser}
+            onHideContact={handleHideContactUser}
+            onDeleteThread={(t) => setDeleteThreadTarget(t)}
+            mobileHidden={mobileShowChat}
+          />
+
+          {showCollectionView ? (
+            <SectionPanel
+              section={activeSection}
+              onJumpToThread={(tid) => {
+                setActiveThreadId(tid);
+                setBrowsePanel(false);
+                setActiveSection("all");
+                setMobileShowChat(true);
+              }}
+              onStartDirectChat={(username) => {
+                api.startThread(username, "Hi!").then((res) => {
+                  api.getThreads().then(setThreads);
+                  setActiveThreadId(res.thread_id);
+                  setBrowsePanel(false);
+                  setActiveSection("all");
+                  setMobileShowChat(true);
+                  setNewChatOpen(false);
+                });
+              }}
+              onSaveContact={handleSaveContactUser}
+              onAddFriend={handleAddFriendUser}
+            />
+          ) : (
+            <ChatWorkspace
+              thread={activeThread}
+              messages={messages}
+              currentUser={profile}
+              prefs={prefs}
+              typingUsers={typingUsers}
+              onSendMessage={handleSendMessage}
+              onTyping={(isTyping) => activeThreadId && api.setTyping(activeThreadId, isTyping).catch(() => {})}
+              onToggleStar={async (mid) => {
+                const res = await api.toggleStar(mid);
+                setMessages((prev) => prev.map((m) => (m.id === mid ? { ...m, is_starred: res.is_starred } : m)));
+              }}
+              onVotePoll={async (mid, idx) => {
+                const updated = await api.votePoll(mid, idx);
+                setMessages((prev) => prev.map((m) => (m.id === mid ? updated : m)));
+              }}
+              onDeleteThread={(t) => setDeleteThreadTarget(t)}
+              onUpdateThreadPrefs={async (patch) => {
+                if (!activeThreadId) return;
+                await api.updateThreadPrefs(activeThreadId, patch);
+                setThreads((prev) => prev.map((t) => (t.id === activeThreadId ? { ...t, ...patch } : t)));
+              }}
+              onOpenThreadSettings={() => setThreadSettingsOpen(true)}
+              onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+              onOpenSettings={(tab = "profile") => {
+                setSettingsTab(tab);
+                setSettingsOpen(true);
+              }}
+              onRequestLogout={() => setLogoutModalOpen(true)}
+              onBlockUser={async (username) => {
+                await api.blockUser(username);
+                api.getThreads().then(setThreads);
+                showToast(`Blocked @${username}`);
+              }}
+              onBackToList={() => setMobileShowChat(false)}
+              mobileHidden={!mobileShowChat}
+            />
+          )}
+        </div>
+
+        <AskAiPopup
+          open={askAiOpen}
+          prefs={prefs}
+          profile={profile}
+          onClose={() => setAskAiOpen(false)}
+          onOpenFullChatbot={() => {
+            setAskAiOpen(false);
+            navigate("/chatbot");
+          }}
+        />
+
+        <ChangePasswordModal
+          open={changePasswordOpen}
+          onClose={() => setChangePasswordOpen(false)}
+          onToast={showToast}
+        />
+
+        <ChangeUsernameModal
+          open={changeUsernameOpen}
+          currentUsername={profile?.username}
+          onClose={() => setChangeUsernameOpen(false)}
+          onUpdated={setProfile}
+          onToast={showToast}
+        />
+
+        <ContactsModal
+          open={Boolean(contactsModalMode)}
+          initialMode={contactsModalMode || "add"}
+          contacts={contacts}
+          onClose={() => setContactsModalMode(null)}
+          onContactsChanged={refreshContacts}
+          onStartDirectChat={(username) => {
+            api.startThread(username, "Hi!").then((res) => {
+              api.getThreads().then(setThreads);
+              setActiveThreadId(res.thread_id);
+              setBrowsePanel(false);
+              setActiveSection("all");
+              setMobileShowChat(true);
+            });
+          }}
+          onThreadsRefresh={() => api.getThreads().then(setThreads)}
+          onToast={showToast}
+        />
+
+        <SettingsModal
+          open={settingsOpen}
+          initialTab={settingsTab}
+          profile={profile}
+          prefs={prefs}
+          onClose={() => setSettingsOpen(false)}
+          onUpdatePrefs={handleUpdatePrefs}
+          onUpdateProfile={handleUpdateProfile}
+          onProfileRefreshed={setProfile}
+          onLogoutConfirmed={handleLogoutConfirmed}
+          onAccountDeleted={() => {
+            setAuthenticated(false);
+            setProfile(null);
+            setSettingsOpen(false);
+            navigate("/register");
+          }}
+        />
+
+        <NewChatModal
+          open={newChatOpen}
+          onClose={() => setNewChatOpen(false)}
+          onStartChat={async (username, msg) => {
+            const res = await api.startThread(username, msg, activeSection === "classmates" ? "CLASSMATES" : "DIRECT");
+            const updatedThreads = await api.getThreads();
+            setThreads(updatedThreads);
+            setActiveThreadId(res.thread_id);
+            setBrowsePanel(false);
+            setActiveSection("all");
+            setMobileShowChat(true);
+          }}
+        />
+
+        <NewGroupModal
+          open={newGroupOpen}
+          onClose={() => setNewGroupOpen(false)}
+          onCreateGroup={async (payload) => {
+            const created = await api.createGroup(payload);
+            setThreads((prev) => [created, ...prev]);
+            setActiveThreadId(created.id);
+            setBrowsePanel(false);
+            setActiveSection("groups");
+            setMobileShowChat(true);
+            showToast(payload.participants?.length ? "Group created & requests sent" : "Study group created");
+          }}
+        />
+
+        <ThreadSettingsModal
+          open={threadSettingsOpen}
+          thread={activeThread}
+          onClose={() => setThreadSettingsOpen(false)}
+          onSaved={(updated) => setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))}
+        />
+
+        <GlobalSearchModal
+          open={globalSearchOpen}
+          onClose={() => setGlobalSearchOpen(false)}
+          onJumpToThread={(tid) => {
+            setActiveThreadId(tid);
+            setBrowsePanel(false);
+            setActiveSection("all");
+            setMobileShowChat(true);
+          }}
+        />
+
+        {deleteThreadTarget && (
+          <div className="ku-modal-backdrop">
+            <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
+              <h4 style={{ margin: "0 0 8px" }}>Delete Conversation</h4>
+              <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
+                Are you sure you want to delete this conversation? This will clear it from your chat list.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button type="button" onClick={() => setDeleteThreadTarget(null)} className="ku-nav-pill">Cancel</button>
+                <button type="button" onClick={handleConfirmDeleteThread} className="ku-btn-primary" style={{ background: "#dc2626" }}>Delete Chat</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {logoutModalOpen && (
+          <div className="ku-modal-backdrop">
+            <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
+              <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
+              <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
+                Are you sure you want to log out? You will need to sign back in to access your study groups and messages.
+              </p>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button type="button" onClick={() => setLogoutModalOpen(false)} className="ku-nav-pill">Cancel</button>
+                <button type="button" onClick={handleLogoutConfirmed} className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Log Out</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {toastMessage && <div className="msg-toast">{toastMessage}</div>}
+
+        <OnboardingModal
+          open={needsOnboarding}
+          profile={profile}
+          onCompleted={(updated) => setProfile(updated)}
+          onStartChat={(username) => {
+            api.startThread(username, "Hi!").then((res) => {
+              api.getThreads().then(setThreads);
+              setActiveThreadId(res.thread_id);
+              setBrowsePanel(false);
+              setActiveSection("all");
+              setMobileShowChat(true);
+            });
+          }}
+        />
+      </div>
+    );
+  }
+
+  // Unified Closed-by-Default SideNav Drawer Dashboard (Chatbot, Quizzes, Profile, Admin)
+  return (
+    <div className="ku-dash-shell">
+      {dashNavOpen && (
+        <div
+          className="ku-sidenav-backdrop"
+          onClick={() => setDashNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      <AppSideNav
+        onNavigate={(path) => {
+          setDashNavOpen(false);
+          navigate(path);
+        }}
+        profile={profile}
+        navState={dashNavOpen ? "expanded" : "closed"}
+        onClose={() => setDashNavOpen(false)}
+        onOpenSettings={(tab = "theme") => {
+          setDashNavOpen(false);
+          setSettingsTab(tab);
+          setSettingsOpen(true);
+        }}
+        onRequestLogout={() => {
+          setDashNavOpen(false);
+          setLogoutModalOpen(true);
+        }}
+        chatSessions={chatSessions}
+        activeChatSessionId={activeChatSessionId}
+        onSelectChatSession={(publicId) => {
+          setDashNavOpen(false);
+          setActiveChatSessionId(publicId);
+          navigate("/chatbot");
+        }}
+        onNewChatSession={() => {
+          setDashNavOpen(false);
+          setActiveChatSessionId(null);
+          navigate("/chatbot");
+        }}
+        onDeleteChatSession={handleDeleteChatSession}
+      />
+
+      <div className="ku-dash-main">
+        {/* Clean Top Header: SideNav Menu Icon on left + 3 vertical dots menu on right */}
+        <header className="ku-dash-topbar">
+          <div>
+            <button
+              type="button"
+              onClick={() => setDashNavOpen((v) => !v)}
+              title="Open SideNav Menu"
+              aria-label="Open SideNav Menu"
+              className="msg-icon-btn"
+            >
+              <Menu size={20} />
+            </button>
+          </div>
+
+          <div style={{ position: "relative" }}>
+            <button
+              type="button"
+              onClick={() => setTopMenuOpen((v) => !v)}
+              title="Navigation Menu"
+              aria-label="Navigation Menu"
+              className="msg-icon-btn"
+            >
+              <MoreVertical size={18} />
+            </button>
+
+            {topMenuOpen && (
+              <div className="msg-popover" style={{ right: 0, top: "38px", width: "200px" }}>
+                <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/"); }} className="msg-popover-item">
+                  <Home size={15} /> Home
+                </button>
+                <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/chatbot"); }} className="msg-popover-item">
+                  <Bot size={15} /> AI Chatbot
+                </button>
+                <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/messages"); }} className="msg-popover-item">
+                  <MessageSquare size={15} /> Messenger
+                </button>
+                <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/quizzes"); }} className="msg-popover-item">
+                  <Trophy size={15} /> CS Quizzes
+                </button>
+                <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/profile"); }} className="msg-popover-item">
+                  <User size={15} /> Profile &amp; Settings
+                </button>
+                <div style={{ borderTop: "1px solid var(--border-color)", margin: "4px 0" }} />
+                <button type="button" onClick={() => { setTopMenuOpen(false); setLogoutModalOpen(true); }} className="msg-popover-item danger">
+                  <LogOut size={15} /> Log Out
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+
+        {systemAlerts.length > 0 && (
+          <div className="ku-system-alert-banner">
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+              <AlertTriangle size={15} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <strong>[{systemAlerts[0].category.replace("_", " ")}]</strong> {systemAlerts[0].title}: {systemAlerts[0].message}
+              </span>
+            </div>
+            <button type="button" onClick={() => dismissSystemAlert(systemAlerts[0].id)} className="msg-icon-btn" style={{ color: "#fff", width: "24px", height: "24px" }}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {route === "/quizzes" ? (
+          <QuizzesPage profile={profile} />
+        ) : route === "/profile" ? (
+          <ProfilePage
+            profile={profile}
+            prefs={prefs}
+            onProfileUpdated={setProfile}
+            onUpdatePrefs={handleUpdatePrefs}
+            onLogoutConfirmed={handleLogoutConfirmed}
+            onAccountDeleted={() => {
+              setAuthenticated(false);
+              setProfile(null);
+              navigate("/register");
+            }}
+          />
+        ) : (
+          <ChatbotPage
+            activeSessionId={activeChatSessionId}
+            prefs={prefs}
+            profile={profile}
+            onSessionCreated={(publicId) => {
+              setActiveChatSessionId(publicId);
+              refreshChatSessions();
+            }}
+          />
+        )}
+      </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        profile={profile}
+        prefs={prefs}
+        onClose={() => setSettingsOpen(false)}
+        onUpdatePrefs={handleUpdatePrefs}
+        onUpdateProfile={handleUpdateProfile}
+        onProfileRefreshed={setProfile}
+        onLogoutConfirmed={handleLogoutConfirmed}
+        onAccountDeleted={() => {
+          setAuthenticated(false);
+          setProfile(null);
+          setSettingsOpen(false);
+          navigate("/register");
+        }}
+      />
+
+      {logoutModalOpen && (
+        <div className="ku-modal-backdrop">
+          <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
+            <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
+            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
+              Are you sure you want to log out?
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button type="button" onClick={() => setLogoutModalOpen(false)} className="ku-nav-pill">Cancel</button>
+              <button type="button" onClick={handleLogoutConfirmed} className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Log Out</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <OnboardingModal
+        open={needsOnboarding}
+        profile={profile}
+        onCompleted={(updated) => setProfile(updated)}
+        onStartChat={(username) => {
+          api.startThread(username, "Hi!").then((res) => {
+            api.getThreads().then(setThreads);
+            setActiveThreadId(res.thread_id);
+            setBrowsePanel(false);
+            setActiveSection("all");
+            setMobileShowChat(true);
+            navigate("/messages");
+          });
+        }}
+      />
+    </div>
+  );
+}
+
+export default App;

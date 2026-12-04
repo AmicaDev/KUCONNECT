@@ -1,0 +1,27 @@
+# Production Docker Compose stack connected to external Supabase PostgreSQL & Supabase Storage.
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+      REDIS_URL: redis://redis:6379/0
+      PORT: "8000"
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy

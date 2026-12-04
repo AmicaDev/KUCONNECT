@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+!.env.example
+.venv
+__pycache__
+*.pyc
+*.pyo
+staticfiles
+media
+db.sqlite3
+*.log
+htmlcov
+.pytest_cache
+frontend/messenger-app/node_modules
+frontend/messenger-dist
+scratch

@@ -1,0 +1,462 @@
+"""The enquiry pipeline: validate -> language -> intent -> context -> retrieve -> score -> decide ->
+generate -> check -> reply. Every step that can fail has a safe, honest fallback."""
+import hashlib
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+
+from django.conf import settings
+from django.core.cache import cache
+from rest_framework.exceptions import ValidationError
+
+from apps.conversations.models import ChatMessage, ChatSession
+from apps.knowledge_base.retrieval import search_public
+from apps.knowledge_base.text import normalize_text
+
+from . import canned, grounding, injection
+from .intents import ENQUIRY, ESCALATION, INJECTION, detect_intent
+from .language import detect_language
+from .models import AIProviderLog, AISettings
+from .prompts import CS_TUTOR_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
+from .providers import (
+    AIProvider,
+    FallbackProvider,
+    GeminiProvider,
+    OpenAIProvider,
+    ProviderError,
+    extract_text,
+)
+
+logger = logging.getLogger("ku.ai")
+security_log = logging.getLogger("ku.security")
+
+_PRONOUNS = re.compile(r"\b(it|its|that|this|they|them|their|there|those|these|hiyo|huo|hilo|hiki|hizo|yake|wake|lake)\b", re.I)
+_CONNECTOR = re.compile(r"^\s*(and|also|what about|how about|vipi kuhusu|na)\b", re.I)
+_CS_KEYWORDS = re.compile(
+    r"\b(python|javascript|js|java|vb\.?net|visual\s+basic|sql|mysql|postgres|postgresql|sqlite|database|"
+    r"query|select\s+from|join|primary\s+key|foreign\s+key|normali[sz]ation|1nf|2nf|3nf|crud|table|"
+    r"loop|for\s+loop|while\s+loop|if\s+else|function|method|class|object|array|list|dict|dictionary|"
+    r"hashmap|string|variable|recursion|algorithm|binary\s+search|sort|sorting|stack|queue|code|syntax|program|debug)\b",
+    re.I,
+)
+CONTEXT_WEIGHT = 0.4
+MAX_SOURCES = 3
+
+
+def is_cs_fundamental_query(text: str) -> bool:
+    return bool(_CS_KEYWORDS.search(text or ""))
+
+
+# ------------------------------------------------------------------ provider selection
+
+
+def get_provider(cfg: AISettings) -> AIProvider:
+    name = cfg.provider or settings.AI_PROVIDER
+    if not cfg.enabled or name in ("", "none", "fallback"):
+        return FallbackProvider()
+    if name == "openai":
+        return OpenAIProvider(settings.OPENAI_API_KEY, cfg.model or settings.OPENAI_MODEL,
+                              settings.OPENAI_BASE_URL, timeout=settings.AI_TIMEOUT_SECONDS,
+                              supports_temperature=settings.OPENAI_SUPPORTS_TEMPERATURE)
+    if name == "gemini":
+        return GeminiProvider(settings.GEMINI_API_KEY, cfg.model or settings.GEMINI_MODEL,
+                              settings.GEMINI_BASE_URL, timeout=settings.AI_TIMEOUT_SECONDS)
+    return FallbackProvider()
+
+
+# ------------------------------------------------------------------ data
+
+
+@dataclass
+class Reply:
+    text: str
+    intent: str = ENQUIRY
+    band: str = "none"
+    score: float | None = None
+    grounded: bool = False
+    sources: list = field(default_factory=list)
+    topic: str = ""
+    provider: str = "canned"
+    escalation: bool = False
+    language: str = ""
+    meta: dict = field(default_factory=dict)
+
+
+@dataclass
+class Turn:
+    user_message: ChatMessage
+    assistant_message: ChatMessage
+
+
+# ------------------------------------------------------------------ record helpers
+
+
+def title_of(record) -> str:
+    return record.question if hasattr(record, "question") else record.title
+
+
+def text_of(record) -> str:
+    if hasattr(record, "answer"):
+        return record.answer
+    return f"{record.summary}\n{record.content}" if record.summary else record.content
+
+
+def source_ref(record, kind: str) -> dict:
+    source = record.source if record.source_id else None
+    return {
+        "kind": kind,
+        "public_id": str(record.public_id),
+        "slug": getattr(record, "slug", None),
+        "title": title_of(record),
+        "source_name": source.name if source else "",
+        "department": source.department if source else "",
+        "verified_date": record.verified_date.isoformat() if record.verified_date else None,
+        "category": record.category.slug,
+    }
+
+
+def _attr(value: str) -> str:
+    return (value or "").replace('"', "'").replace("<", "(").replace(">", ")")
+
+
+# ------------------------------------------------------------------ steps
+
+
+def validate_message(raw) -> str:
+    text = injection.clean_user_text(raw if isinstance(raw, str) else "")
+    if not text:
+        raise ValidationError({"message": ["Message cannot be empty."]})
+    if len(text) > settings.CHAT_MAX_MESSAGE_CHARS:
+        raise ValidationError({"message": [f"Message is longer than {settings.CHAT_MAX_MESSAGE_CHARS} characters."]})
+    return text
+
+
+def is_followup(text: str, terms: list) -> bool:
+    short = len(text.split()) <= 8
+    return bool((short and _PRONOUNS.search(text)) or _CONNECTOR.match(text) or not terms)
+
+
+def _history(session, user_message, turns: int) -> list:
+    if turns <= 0:
+        return []
+    rows = session.messages.filter(superseded=False, id__lt=user_message.id).order_by("-id")[: turns * 2]
+    return list(rows)[::-1]
+
+
+def _log_call(provider, session, *, ok, error_kind="", response=None, started=0.0):
+    try:
+        AIProviderLog.objects.create(
+            provider=provider.name, model=getattr(response, "model", "") or getattr(provider, "model", "") or "",
+            ok=ok, error_kind=error_kind,
+            latency_ms=getattr(response, "latency_ms", 0) or int((time.monotonic() - started) * 1000),
+            prompt_tokens=getattr(response, "prompt_tokens", None),
+            completion_tokens=getattr(response, "completion_tokens", None),
+            session_public_id=session.public_id,
+        )
+    except Exception:  # noqa: BLE001 - logging must never break an answer
+        logger.exception("Could not write provider log")
+
+
+def _cache_key(lang, text, chosen, cfg, provider) -> str:
+    parts = [lang, normalize_text(text), cfg.prompt_fingerprint, cfg.provider, cfg.model, provider.name,
+             cfg.temperature, cfg.max_response_tokens,
+             [[kind, str(r.public_id), r.updated_at.isoformat(), r.version] for _, kind, r in chosen]]
+    return "kuai:" + hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
+
+
+# ------------------------------------------------------------------ the pipeline
+
+
+def _fallback_reply(lang, cfg, **kwargs) -> Reply:
+    text = cfg.fallback_message if lang == "en" else canned.FALLBACK_SW
+    return Reply(text, band="very_low", escalation=True, language=lang, **kwargs)
+
+
+def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
+    history = _history(session, user_message, cfg.history_turns)
+    current = grounding.significant_terms(text)
+    followup = is_followup(text, current)
+    topic_terms = []
+    if followup:
+        previous = next((m for m in reversed(history) if m.sender == ChatMessage.Sender.ASSISTANT
+                         and m.grounded and m.topic), None)
+        if previous is None:
+            return Reply(canned.CLARIFY[lang], language=lang, meta={"followup": True, "needs_context": True})
+        topic_terms = [t for t in grounding.significant_terms(previous.topic) if t not in current]
+    terms = [(t, 1.0) for t in current] + [(t, CONTEXT_WEIGHT) for t in topic_terms]
+    if not terms:
+        return Reply(canned.CLARIFY[lang], language=lang, meta={"followup": True, "needs_context": True})
+
+    query = " ".join(t for t, _ in terms)
+    hits, used_language = search_public(query, language=lang, limit=4), lang
+    if not hits and lang != "en":
+        hits = search_public(query, language="en", limit=4)
+        used_language = "en" if hits else lang
+    if not hits:
+        if is_cs_fundamental_query(text):
+            return _answer_cs_tutor(session, user_message, text, lang, cfg)
+        return _fallback_reply(lang, cfg, meta={"retrieved": 0})
+
+    wanted = normalize_text(text)
+    scored = sorted(
+        ((grounding.support_score(terms, title_of(h.record), text_of(h.record),
+                                  getattr(h.record, "keywords", ""),
+                                  exact=normalize_text(title_of(h.record)) == wanted), h.kind, h.record)
+         for h in hits),
+        key=lambda row: row[0], reverse=True,
+    )
+    top_score, top_kind, top = scored[0]
+    band = grounding.band_for(top_score, cfg.threshold_high, cfg.threshold_medium, cfg.threshold_low)
+    meta = {"followup": followup, "retrieved": len(hits)}
+
+    if band == "very_low":
+        if is_cs_fundamental_query(text):
+            return _answer_cs_tutor(session, user_message, text, lang, cfg)
+        return _fallback_reply(lang, cfg, score=top_score, meta=meta)
+    if band == "low":  # do not guess: show related verified topics and ask for more detail
+        titles = "; ".join(dict.fromkeys(title_of(r) for _, _, r in scored[:3]))
+        return Reply(canned.LOW[lang].format(titles=titles), band=band, score=top_score, escalation=True,
+                     sources=[source_ref(r, k) for _, k, r in scored[:3]], language=lang, meta=meta)
+
+    chosen = [row for row in scored[:MAX_SOURCES] if row[0] >= cfg.threshold_low] or [scored[0]]
+    context_sources, refs, sanitised = [], [], False
+    for index, (_, kind, record) in enumerate(chosen, start=1):
+        clean, changed = injection.sanitize_source_text(text_of(record)[:4000])
+        sanitised |= changed
+        ref = source_ref(record, kind)
+        refs.append(ref)
+        context_sources.append({"id": f"S{index}", "title": _attr(title_of(record)), "department": _attr(ref["department"]),
+                                "verified": ref["verified_date"] or "", "text": clean})
+    meta["sanitised_source_text"] = sanitised
+    base = dict(intent=ENQUIRY, band=band, score=top_score, grounded=True, sources=refs,
+                topic=title_of(top)[:200], language=lang)
+    closing = f"\n\n{canned.FOLLOW_UP[lang]}" if band == "medium" else ""
+
+    if used_language != lang:  # never machine-translate official information
+        body = f"{canned.ENGLISH_ONLY[lang]}\n\n{extract_text(context_sources[0]['text'])}"
+        return Reply(body + closing, provider="fallback", meta={**meta, "source_language": used_language}, **base)
+
+    provider = get_provider(cfg)
+    if isinstance(provider, FallbackProvider):
+        return Reply(extract_text(context_sources[0]["text"]) + closing, provider="fallback", meta=meta, **base)
+
+    key = _cache_key(lang, text, chosen, cfg, provider) if (use_cache and cfg.cache_seconds and not followup) else None
+    if key and (cached := cache.get(key)):
+        return Reply(cached["text"] + closing, provider="cache", meta={**meta, "cached_from": cached["provider"]}, **base)
+
+    system_prompt = cfg.system_prompt or DEFAULT_SYSTEM_PROMPT
+    context = {"system_prompt": system_prompt, "sources": context_sources, "language": lang,
+               "temperature": cfg.temperature, "max_tokens": cfg.max_response_tokens}
+    messages = [{"role": "user" if m.sender == ChatMessage.Sender.USER else "assistant",
+                 "content": m.content[:2000]} for m in history] + [{"role": "user", "content": text}]
+    started = time.monotonic()
+    try:
+        response = provider.generate_response(messages, context)
+    except ProviderError as exc:
+        _log_call(provider, session, ok=False, error_kind=exc.kind, started=started)
+        logger.warning("AI provider failed: %s", exc.kind)
+        return _degraded(lang, cfg, band, context_sources, base, {**meta, "degraded": True, "provider_error": exc.kind})
+    _log_call(provider, session, ok=True, response=response, started=started)
+
+    verified_text = extract_text(context_sources[0]["text"])
+    answer = response.text
+    if not injection.output_is_safe(answer, system_prompt):
+        security_log.warning("Model output blocked: looked like a leak")
+        return Reply(verified_text + closing, provider="fallback", meta={**meta, "blocked": "unsafe_output"}, **base)
+    check = grounding.check_answer(answer, [s["text"] for s in context_sources], text)
+    if not check.ok:
+        logger.warning("Answer contained unsupported facts; replaced with verified text")
+        return Reply(verified_text + closing, provider="fallback",
+                     meta={**meta, "grounding_failed": True, "unsupported": check.unsupported}, **base)
+    if key:
+        cache.set(key, {"text": answer, "provider": provider.name}, cfg.cache_seconds)
+    return Reply(answer + closing, provider=provider.name, meta=meta, **base)
+
+
+def _answer_cs_tutor(session, user_message, text, lang, cfg) -> Reply:
+    """Solve fundamental Python, JS, Java, VB.NET, and Database problems simply."""
+    provider = get_provider(cfg)
+    if isinstance(provider, FallbackProvider):
+        return Reply(
+            "The AI coding tutor is currently offline. Please ensure an AI provider key is active.",
+            intent=ENQUIRY,
+            band="low",
+            language=lang,
+            meta={"cs_tutor": True, "provider_offline": True},
+        )
+    history = _history(session, user_message, cfg.history_turns)
+    context = {
+        "system_prompt": CS_TUTOR_SYSTEM_PROMPT,
+        "sources": [],
+        "language": lang,
+        "temperature": 0.2,
+        "max_tokens": cfg.max_response_tokens,
+    }
+    messages = [
+        {"role": "user" if m.sender == ChatMessage.Sender.USER else "assistant", "content": m.content[:2000]}
+        for m in history
+    ] + [{"role": "user", "content": text}]
+    started = time.monotonic()
+    try:
+        response = provider.generate_response(messages, context)
+    except ProviderError as exc:
+        _log_call(provider, session, ok=False, error_kind=exc.kind, started=started)
+        return Reply(canned.OUTAGE[lang], intent=ENQUIRY, band="low", escalation=True, language=lang, meta={"cs_tutor": True, "provider_error": exc.kind})
+    _log_call(provider, session, ok=True, response=response, started=started)
+    answer_text = response.text
+    if not injection.output_is_safe(answer_text, CS_TUTOR_SYSTEM_PROMPT):
+        return _fallback_reply(lang, cfg, meta={"blocked": "unsafe_output"})
+    return Reply(
+        answer_text,
+        intent=ENQUIRY,
+        band="high",
+        score=1.0,
+        grounded=True,
+        topic="CS Fundamental Tutor",
+        provider=provider.name,
+        language=lang,
+        meta={"cs_tutor": True},
+    )
+
+
+def _degraded(lang, cfg, band, context_sources, base, meta) -> Reply:
+    """Provider unavailable: a strong verified match is still returned; otherwise be honest about the outage."""
+    if band == "high":
+        return Reply(extract_text(context_sources[0]["text"]), provider="fallback", meta=meta, **base)
+    return Reply(canned.OUTAGE[lang], intent=ENQUIRY, band=band, score=base["score"], escalation=True,
+                 language=lang, meta=meta)
+
+
+def _build_reply(session, user_message, text, lang, cfg, use_cache) -> Reply:
+    if lang not in cfg.supported_languages:
+        return Reply(canned.UNSUPPORTED, intent="unsupported", language="en")
+    intent = detect_intent(text)
+    if intent == INJECTION:
+        security_log.warning("Prompt-injection style message blocked")
+        return Reply(canned.INJECTION[lang], intent=intent, language=lang, meta={"blocked": "injection"})
+    if intent == "greeting":
+        return Reply(canned.GREETING[lang], intent=intent, language=lang)
+    if intent == "thanks":
+        return Reply(canned.THANKS[lang], intent=intent, language=lang)
+    if intent == ESCALATION:
+        return Reply(canned.ESCALATE[lang], intent=intent, escalation=True, language=lang)
+    return _answer_enquiry(session, user_message, text, lang, cfg, use_cache)
+
+
+def _touch_session(session, user_message, assistant, reply, lang) -> None:
+    fields = ["updated_at", "last_message_at", "language"]
+    session.last_message_at, session.language = assistant.created_at, lang
+    if not session.title:
+        session.title = user_message.content[:60]
+        fields.append("title")
+    if reply.grounded and reply.sources:
+        session.category = reply.sources[0]["category"]
+        fields.append("category")
+    session.save(update_fields=fields)
+
+
+def _suggested_help(text: str, reply: Reply) -> list[str]:
+    """Return contextual follow-up help options tailored to the user's question and topic."""
+    low = f"{text} {reply.topic}".lower()
+    category = (reply.sources[0].get("category", "") if reply.sources else "").lower()
+
+    if reply.meta.get("cs_tutor") or is_cs_fundamental_query(text):
+        return [
+            "Show me a simple SQL SELECT and JOIN example",
+            "Write a basic Python loop and function example",
+            "Explain if-else and loops in JavaScript and Java",
+            "Show a simple VB.NET console program example",
+        ]
+    if any(k in low for k in ("fee", "tuition", "bank", "pay", "account", "loan", "cost")) or category == "fees":
+        return [
+            "What are the bank accounts for Ggaba, Jinja, Masaka, Mutundwe, and Luwero campuses?",
+            "What are the functional fees and hostel accommodation costs?",
+            "What are the tuition fees for Graduate School and School of Nursing?",
+            "Does Kampala University accept Government Student Loans (HESFB)?",
+        ]
+    if any(k in low for k in ("nurs", "midwif", "mutundwe")):
+        return [
+            "What are the UNEB and tuition fees for Nursing & Midwifery?",
+            "What are the entry requirements for Diploma and Bachelor in Nursing?",
+            "What is the Mutundwe School of Nursing bank account and contact?",
+        ]
+    if any(k in low for k in ("admit", "admission", "require", "entry", "kcse", "apply", "bridge")) or category == "admissions":
+        return [
+            "What are the entry requirements for Diploma and Certificate programmes?",
+            "What are the KCSE entry requirements for Kenyan students?",
+            "Tell me about the Pre-University bridge course",
+            "What are the tuition fees for undergraduate degrees?",
+        ]
+    if any(k in low for k in ("campus", "ggaba", "jinja", "masaka", "luwero", "luweero", "contact", "location")) or category == "campus":
+        return [
+            "What are the tuition fees across Kampala University programmes?",
+            "What are the official bank accounts for Jinja, Masaka, Mutundwe, and Ggaba?",
+            "What regional liaison offices exist in Kenya and Rwanda?",
+        ]
+    if any(k in low for k in ("hostel", "accommodat", "room", "meal")) or category == "accommodation":
+        return [
+            "What are the mandatory functional fees per semester?",
+            "What are the official bank accounts for paying fees?",
+            "What are the contacts for Ggaba Main Campus?",
+        ]
+    if any(k in low for k in ("holiday", "inservice", "teacher")):
+        return [
+            "What are the admission requirements for Holiday Programme teachers?",
+            "What are the functional and accommodation fees for holiday sessions?",
+            "What are the official bank accounts for paying fees?",
+        ]
+    return [
+        "What are the tuition fees for undergraduate degrees at Kampala University?",
+        "What are the bank accounts for Ggaba, Jinja, Masaka, Mutundwe, and Luwero?",
+        "What are the admission requirements for a Bachelor's degree?",
+        "Write a simple Python function to check if a number is even or odd",
+    ]
+
+
+def _track_gaps(text, lang, reply) -> None:
+    """Unanswered enquiries become knowledge gaps; later answers to a known gap are counted. Never breaks chat."""
+    try:
+        from apps.knowledge_base import gaps
+
+        if reply.intent == ENQUIRY and reply.band in ("very_low", "low") and not reply.meta.get("needs_context"):
+            gaps.record_gap(text, lang, reply.score)
+        elif reply.grounded:
+            gaps.note_answered(text, lang)
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not record knowledge gap")
+
+
+def answer(session: ChatSession, raw_text, *, user_message: ChatMessage | None = None,
+           replaces: ChatMessage | None = None) -> Turn:
+    """Handle one user message and store both sides of the exchange.
+
+    For a regeneration pass the original `user_message` and the assistant message it `replaces`.
+    """
+    cfg = AISettings.load()
+    text = validate_message(raw_text)
+    lang = detect_language(text)
+    if user_message is None:
+        user_message = ChatMessage.objects.create(session=session, sender=ChatMessage.Sender.USER,
+                                                  content=text, language=lang)
+    try:
+        reply = _build_reply(session, user_message, text, lang, cfg, use_cache=replaces is None)
+    except Exception:  # noqa: BLE001 - the person always gets a reply
+        logger.exception("Chat pipeline failed")
+        reply = Reply(canned.OUTAGE[lang], escalation=True, language=lang, meta={"error": "pipeline"})
+
+    if replaces is None:
+        _track_gaps(text, lang, reply)
+    reply.meta = {**(reply.meta or {}), "suggestions": _suggested_help(text, reply)}
+    assistant = ChatMessage.objects.create(
+        session=session, sender=ChatMessage.Sender.ASSISTANT, content=reply.text,
+        language=reply.language or lang, intent=reply.intent, band=reply.band, score=reply.score,
+        grounded=reply.grounded, sources=reply.sources, topic=reply.topic, provider=reply.provider,
+        escalation_offered=reply.escalation, meta=reply.meta, regenerated_from=replaces,
+    )
+    if replaces is not None:
+        replaces.superseded = True
+        replaces.save(update_fields=["superseded"])
+    _touch_session(session, user_message, assistant, reply, lang)
+    return Turn(user_message, assistant)

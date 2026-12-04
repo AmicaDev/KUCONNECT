@@ -1,0 +1,160 @@
+from django.conf import settings
+from django.db import models
+
+
+class MessageThread(models.Model):
+    class Type(models.TextChoices):
+        DIRECT = "DIRECT", "Direct Peer Message"
+        GROUP = "GROUP", "Study Group Chat"
+        CLASSMATES = "CLASSMATES", "Classmates Thread"
+        CAMPUS_CHANNEL = "CAMPUS_CHANNEL", "Campus Channel"
+
+    thread_type = models.CharField(max_length=20, choices=Type.choices, default=Type.DIRECT)
+    title = models.CharField(max_length=150, blank=True)
+    reason = models.CharField(max_length=200, blank=True)
+    description = models.CharField(max_length=300, blank=True)
+    avatar_color = models.CharField(max_length=20, default="#4b6bfb")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_message_threads",
+    )
+    participants = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="message_threads")
+    is_deleted = models.BooleanField(default=False, db_index=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deleted_message_threads",
+    )
+    last_message_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-last_message_at"]
+
+    def __str__(self):
+        return f"Thread {self.id} ({self.thread_type})"
+
+
+class ThreadUserState(models.Model):
+    """Per-user thread state: mute, pin, archive, marked, soft-delete, and per-thread TTS prefs."""
+
+    thread = models.ForeignKey(MessageThread, on_delete=models.CASCADE, related_name="user_states")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="thread_user_states"
+    )
+    is_muted = models.BooleanField(default=False)
+    is_pinned = models.BooleanField(default=False)
+    is_archived = models.BooleanField(default=False)
+    is_marked = models.BooleanField(default=False)
+    is_favourite = models.BooleanField(default=False)
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    tts_auto_read = models.BooleanField(null=True, blank=True)
+    tts_speed = models.FloatField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("thread", "user")
+
+    def __str__(self):
+        return f"{self.user.username} state on thread {self.thread_id}"
+
+
+class GroupInvite(models.Model):
+    """Pending invitation allowing invited students to accept or decline joining a group chat."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        DECLINED = "DECLINED", "Declined"
+
+    thread = models.ForeignKey(MessageThread, on_delete=models.CASCADE, related_name="group_invites")
+    inviter = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sent_group_invites"
+    )
+    invitee = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="received_group_invites"
+    )
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    responded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = ("thread", "invitee")
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Invite {self.invitee.username} -> thread {self.thread_id} ({self.status})"
+
+
+class DirectMessage(models.Model):
+    class MessageType(models.TextChoices):
+        TEXT = "TEXT", "Text"
+        IMAGE = "IMAGE", "Image"
+        FILE = "FILE", "File"
+        POLL = "POLL", "Poll"
+        STUDY_INVITE = "STUDY_INVITE", "Study Session Invite"
+        AUDIO_CALL = "AUDIO_CALL", "Voice / Audio Room"
+
+    thread = models.ForeignKey(MessageThread, on_delete=models.CASCADE, related_name="messages")
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sent_direct_messages"
+    )
+    message_type = models.CharField(max_length=20, choices=MessageType.choices, default=MessageType.TEXT)
+    body = models.TextField(max_length=4000, blank=True)
+    attachment = models.FileField(upload_to="chat_attachments/%Y/%m/", null=True, blank=True)
+    attachment_name = models.CharField(max_length=255, blank=True)
+    attachment_mime = models.CharField(max_length=120, blank=True)
+    attachment_size = models.PositiveIntegerField(null=True, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    is_ai_response = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["thread", "created_at"], name="msg_thread_created_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.sender.username}: {self.body[:40]}"
+
+
+class StarredMessage(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="starred_messages"
+    )
+    message = models.ForeignKey(
+        DirectMessage, on_delete=models.CASCADE, related_name="starred_by"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("user", "message")
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.user.username} starred msg {self.message_id}"
+
+
+class ThreadReadState(models.Model):
+    thread = models.ForeignKey(MessageThread, on_delete=models.CASCADE, related_name="read_states")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="thread_read_states"
+    )
+    last_read_message = models.ForeignKey(
+        DirectMessage, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    last_read_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("thread", "user")
+
+    def __str__(self):
+        return f"{self.user.username} read thread {self.thread_id}"

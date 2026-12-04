@@ -1,0 +1,243 @@
+import React from "react";
+import {
+  ArrowRight,
+  ArrowUp,
+  Atom,
+  BookOpen,
+  Bot,
+  CheckCircle2,
+  MapPin,
+  MessageSquare,
+  Trophy,
+} from "lucide-react";
+
+export function HomePage({ authenticated, user, onNavigate }) {
+  return (
+    <div id="top" className="home-page">
+      {/* Hero Section (Duplicating home page.jpe) */}
+      <section className="home-hero-wrap">
+        {/* Top Glassmorphic Navbar */}
+        <header className="home-navbar">
+          <a href="#top" className="home-brand">
+            <img src="/images/ku-logo.svg" alt="Kampala University" />
+            <div>
+              <div className="home-brand-title">KUCONNECT AI</div>
+              <div className="home-brand-sub">AI CHAT &amp; MESSENGER</div>
+            </div>
+          </a>
+
+          <nav className="home-nav-links">
+            <a href="#features" className="active">Features</a>
+            <a href="#ai-tutor">AI Tutor</a>
+            <a href="#campus-groups">Campus Groups</a>
+            <a href="#quizzes">CS Quizzes</a>
+          </nav>
+
+          <div className="home-nav-actions">
+            {authenticated ? (
+              <>
+                <button type="button" onClick={() => onNavigate("/chatbot")} className="home-login-link">
+                  AI Chat
+                </button>
+                <button type="button" onClick={() => onNavigate("/messages")} className="ku-btn-primary">
+                  Open Messenger
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" onClick={() => onNavigate("/login")} className="home-login-link">
+                  Log In
+                </button>
+                <button type="button" onClick={() => onNavigate("/register")} className="ku-btn-primary">
+                  Get Started
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* Center Hero Headline */}
+        <div className="home-hero-center">
+          <h1 className="home-hero-title">
+            Welcome to the
+            <br />
+            KUCONNECT AI Hub
+          </h1>
+          <p className="home-hero-subtitle">
+            For all students with any enquiry at Any University, featuring quizzes in different
+            campuses, particularly Kampala University, Luwero, Jinja, Ggaba, Masaka, and Mutundwe.
+          </p>
+          <div className="home-hero-cta">
+            {authenticated ? (
+              <>
+                <button type="button" onClick={() => onNavigate("/chatbot")} className="ku-btn-primary">
+                  Launch AI Tutor <ArrowRight size={16} />
+                </button>
+                <button type="button" onClick={() => onNavigate("/messages")} className="ku-btn-glass">
+                  Open Messenger
+                </button>
+                <button type="button" onClick={() => onNavigate("/quizzes")} className="ku-btn-glass">
+                  CS Quizzes
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" onClick={() => onNavigate("/register")} className="ku-btn-primary">
+                  Get Started <ArrowRight size={16} />
+                </button>
+                <button type="button" onClick={() => onNavigate("/login")} className="ku-btn-glass">
+                  Sign In
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom 3 Feature Cards + Overview Tagline */}
+        <div>
+          <div id="features" className="home-cards-grid">
+            <div className="home-glass-card">
+              <div className="home-glass-card-head">
+                <MapPin size={20} color="#10b981" />
+                <span>Connect, Ask, and Challenge</span>
+              </div>
+              <p>
+                Supports all student enquiries at Any University, hosting live peer Q&amp;As,
+                institutional directories, and support threads.
+              </p>
+            </div>
+
+            <div className="home-glass-card">
+              <div className="home-glass-card-head">
+                <CheckCircle2 size={20} color="#10b981" />
+                <span>Dynamic Campus Quizzes</span>
+              </div>
+              <p>
+                Test your knowledge with competitive and course-specific quizzes across different
+                campuses, including Kampala University, Luwero, Jinja, Ggaba, Masaka, and Mutundwe.
+              </p>
+            </div>
+
+            <div className="home-glass-card">
+              <div className="home-glass-card-head">
+                <Atom size={20} color="#10b981" />
+                <span>Innovations &amp; Events</span>
+              </div>
+              <p>
+                Join academic tournaments, science hackathons, and collaborative projects.
+              </p>
+            </div>
+          </div>
+
+          <p className="home-hero-tagline">
+            KUCONNECT AI: For all students with any enquiry at Any University, featuring quizzes in
+            different campuses, particularly Kampala University, Luwero, Jinja, Ggaba, Masaka, and
+            Mutundwe.
+          </p>
+        </div>
+      </section>
+
+      {/* Scrollable Section: AI Tutor */}
+      <section id="ai-tutor" className="home-section">
+        <h2 className="home-section-title">Grounded AI Tutor &amp; Preserved Conversations</h2>
+        <p className="home-section-sub">
+          Powered by live Google Gemini AI grounded strictly in verified Kampala University records.
+          Every past conversation is saved so you can revisit tuition breakdowns, bank accounts, and
+          admission guidance anytime.
+        </p>
+        <div className="home-cards-grid">
+          <div className="home-glass-card">
+            <div className="home-glass-card-head">
+              <Bot size={20} color="#10b981" />
+              <span>Verified University Knowledge</span>
+            </div>
+            <p>
+              Ask about Computer Science tuition, Nursing intakes, DFCU/Equity accounts, or hostel
+              fees and receive cited official answers.
+            </p>
+          </div>
+          <div className="home-glass-card">
+            <div className="home-glass-card-head">
+              <MessageSquare size={20} color="#10b981" />
+              <span>Peer Messenger &amp; Voice</span>
+            </div>
+            <p>
+              Collaborate with classmates in real time, share notes and equations, and use live TTS
+              audio reading and voice dictation.
+            </p>
+          </div>
+          <div className="home-glass-card">
+            <div className="home-glass-card-head">
+              <BookOpen size={20} color="#10b981" />
+              <span>Sign In Required</span>
+            </div>
+            <p>
+              Your conversations, study groups, and quiz attempts stay private and linked to your
+              verified student account.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Scrollable Section: Campus Groups */}
+      <section id="campus-groups" className="home-section-alt">
+        <div className="home-section">
+          <h2 className="home-section-title">Connected Campuses &amp; Study Circles</h2>
+          <p className="home-section-sub">
+            Collaborate across all Kampala University campuses and partner universities.
+          </p>
+          <div className="home-campus-grid">
+            {[
+              { name: "Ggaba Main Campus", desc: "Lake View Campus · Kawuku Ggaba Bypass" },
+              { name: "Luwero Campus", desc: "Regional Academic & Study Centre" },
+              { name: "Jinja Campus", desc: "Jinja-Iganga Highway near Mailo Mbiiri" },
+              { name: "Masaka Campus", desc: "New Kkumbu-Kyotera-Mutukula Road" },
+              { name: "Mutundwe Campus", desc: "School of Nursing & Graduate School" },
+              { name: "Any University", desc: "Open peer Q&As & Computer Science challenges" },
+            ].map((c) => (
+              <div key={c.name} className="home-campus-pill">
+                <h4>{c.name}</h4>
+                <p>{c.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Scrollable Section: Computer Science Department Quizzes */}
+      <section id="quizzes" className="home-section">
+        <h2 className="home-section-title">Computer Science Department Quizzes</h2>
+        <p className="home-section-sub">
+          Sharpen your problem-solving skills in Data Structures &amp; Algorithms, Python &amp; Web
+          Engineering, PostgreSQL Databases, Networks, and Operating Systems.
+        </p>
+        <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            onClick={() => onNavigate(authenticated ? "/quizzes" : "/login")}
+            className="ku-btn-primary"
+          >
+            <Trophy size={16} />
+            {authenticated ? "Solve CS Quizzes Now" : "Sign In to Start Quizzes"}
+          </button>
+          <a href="#top" className="ku-btn-glass">
+            <ArrowUp size={16} />
+            Back to Top
+          </a>
+        </div>
+      </section>
+
+      {/* Footer */}
+      <footer className="home-footer">
+        <p style={{ margin: "0 0 8px", color: "#e2e8f0", fontWeight: 600 }}>
+          KUCONNECT AI: For all students with any enquiry at Any University, featuring quizzes in
+          different campuses, particularly Kampala University, Luwero, Jinja, Ggaba, Masaka, and
+          Mutundwe.
+        </p>
+        <p style={{ margin: 0 }}>
+          {user ? `Signed in as ${user.display_name || user.username}` : "Register and confirm your email to unlock AI Tutor, Messenger, and Quizzes."}
+        </p>
+      </footer>
+    </div>
+  );
+}

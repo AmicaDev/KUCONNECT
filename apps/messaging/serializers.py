@@ -1,0 +1,310 @@
+from rest_framework import serializers
+
+from apps.accounts import presence
+
+from .models import DirectMessage, GroupInvite, MessageThread, StarredMessage
+
+
+class DirectMessageSerializer(serializers.ModelSerializer):
+    sender_username = serializers.CharField(source="sender.username", read_only=True)
+    sender_name = serializers.CharField(source="sender.display_name", read_only=True)
+    sender_avatar_color = serializers.SerializerMethodField()
+    sender_avatar_url = serializers.SerializerMethodField()
+    attachment_url = serializers.SerializerMethodField()
+    is_starred = serializers.SerializerMethodField()
+    is_read = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DirectMessage
+        fields = [
+            "id",
+            "thread",
+            "sender",
+            "sender_username",
+            "sender_name",
+            "sender_avatar_color",
+            "sender_avatar_url",
+            "message_type",
+            "body",
+            "attachment_url",
+            "attachment_name",
+            "attachment_mime",
+            "attachment_size",
+            "metadata",
+            "is_ai_response",
+            "is_starred",
+            "is_read",
+            "created_at",
+        ]
+        read_only_fields = [
+            "id",
+            "thread",
+            "sender",
+            "sender_username",
+            "sender_name",
+            "sender_avatar_color",
+            "sender_avatar_url",
+            "attachment_url",
+            "is_starred",
+            "is_read",
+            "created_at",
+        ]
+
+    def get_sender_avatar_color(self, obj) -> str:
+        prof = getattr(obj.sender, "student_profile", None)
+        return prof.avatar_color if prof else "#4b6bfb"
+
+    def get_sender_avatar_url(self, obj) -> str:
+        prof = getattr(obj.sender, "student_profile", None)
+        if prof and prof.avatar:
+            return prof.avatar.url
+        return ""
+
+    def get_attachment_url(self, obj) -> str:
+        if obj.attachment:
+            return obj.attachment.url
+        return ""
+
+    def get_is_starred(self, obj) -> bool:
+        req_user = self.context.get("request_user")
+        if not req_user:
+            return False
+        starred_ids = self.context.get("starred_ids")
+        if starred_ids is not None:
+            return obj.id in starred_ids
+        return StarredMessage.objects.filter(user=req_user, message=obj).exists()
+
+    def get_is_read(self, obj) -> bool:
+        req_user = self.context.get("request_user")
+        if not req_user or obj.sender_id != req_user.id:
+            return False
+        other_reads = self.context.get("other_read_max_id")
+        if other_reads is not None:
+            return obj.id <= other_reads
+        return False
+
+
+class MessageThreadListSerializer(serializers.ModelSerializer):
+    last_message = serializers.SerializerMethodField()
+    recipient = serializers.SerializerMethodField()
+    participants_list = serializers.SerializerMethodField()
+    unread_count = serializers.SerializerMethodField()
+    message_count = serializers.SerializerMethodField()
+    is_muted = serializers.SerializerMethodField()
+    is_pinned = serializers.SerializerMethodField()
+    is_archived = serializers.SerializerMethodField()
+    is_marked = serializers.SerializerMethodField()
+    is_favourite = serializers.SerializerMethodField()
+    pending_invites = serializers.SerializerMethodField()
+    tts_auto_read = serializers.SerializerMethodField()
+    tts_speed = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MessageThread
+        fields = [
+            "id",
+            "thread_type",
+            "title",
+            "reason",
+            "description",
+            "avatar_color",
+            "created_by",
+            "last_message_at",
+            "last_message",
+            "recipient",
+            "participants_list",
+            "unread_count",
+            "message_count",
+            "is_muted",
+            "is_pinned",
+            "is_archived",
+            "is_marked",
+            "is_favourite",
+            "pending_invites",
+            "tts_auto_read",
+            "tts_speed",
+        ]
+
+    def _user_state(self, obj):
+        req_user = self.context.get("request_user")
+        if not req_user:
+            return None
+        for st in obj.user_states.all():
+            if st.user_id == req_user.id:
+                return st
+        return None
+
+    def get_is_muted(self, obj) -> bool:
+        st = self._user_state(obj)
+        return st.is_muted if st else False
+
+    def get_is_pinned(self, obj) -> bool:
+        st = self._user_state(obj)
+        return st.is_pinned if st else False
+
+    def get_is_archived(self, obj) -> bool:
+        st = self._user_state(obj)
+        return st.is_archived if st else False
+
+    def get_is_marked(self, obj) -> bool:
+        st = self._user_state(obj)
+        return st.is_marked if st else False
+
+    def get_is_favourite(self, obj) -> bool:
+        st = self._user_state(obj)
+        return st.is_favourite if st else False
+
+    def get_message_count(self, obj) -> int:
+        return obj.messages.count()
+
+    def get_pending_invites(self, obj):
+        if obj.thread_type != MessageThread.Type.GROUP:
+            return []
+        return [
+            {
+                "id": inv.id,
+                "username": inv.invitee.username,
+                "display_name": inv.invitee.display_name,
+                "created_at": inv.created_at,
+            }
+            for inv in obj.group_invites.all()
+            if inv.status == GroupInvite.Status.PENDING
+        ]
+
+    def get_tts_auto_read(self, obj):
+        st = self._user_state(obj)
+        return st.tts_auto_read if st else None
+
+    def get_tts_speed(self, obj):
+        st = self._user_state(obj)
+        return st.tts_speed if st else None
+
+    def get_last_message(self, obj):
+        msg = obj.messages.order_by("-created_at").first()
+        if not msg:
+            return None
+        preview = msg.body[:80] if msg.body else (f"[{msg.message_type.title()}] {msg.attachment_name}" if msg.attachment_name else f"[{msg.message_type}]")
+        return {
+            "id": msg.id,
+            "sender_name": msg.sender.display_name,
+            "message_type": msg.message_type,
+            "body": preview,
+            "created_at": msg.created_at,
+        }
+
+    def get_participants_list(self, obj):
+        items = []
+        for p in obj.participants.all():
+            prof = getattr(p, "student_profile", None)
+            items.append({
+                "id": p.id,
+                "username": p.username,
+                "display_name": p.display_name,
+                "role": p.role,
+                "programme": prof.programme if prof else "",
+                "avatar_color": prof.avatar_color if prof else "#4b6bfb",
+                "avatar_url": prof.avatar.url if (prof and prof.avatar) else "",
+                "availability_status": presence.get_presence_status(p, profile=prof),
+                "is_online": presence.is_user_online(p, profile=prof),
+                "last_seen": prof.last_seen if prof else None,
+            })
+        return items
+
+    def get_recipient(self, obj):
+        req_user = self.context.get("request_user")
+        if not req_user:
+            return None
+        if obj.thread_type in (MessageThread.Type.GROUP, MessageThread.Type.CAMPUS_CHANNEL):
+            return {
+                "id": None,
+                "username": obj.title or "Study Group",
+                "display_name": obj.title or "Study Group",
+                "role": obj.thread_type,
+                "avatar_color": obj.avatar_color or "#4b6bfb",
+                "avatar_url": "",
+                "availability_status": "ONLINE",
+            }
+        other = obj.participants.exclude(id=req_user.id).first()
+        if not other:
+            return {
+                "username": req_user.username,
+                "display_name": "Saved Notes (You)",
+                "avatar_color": "#4b6bfb",
+                "avatar_url": "",
+                "availability_status": "ONLINE",
+            }
+        prof = getattr(other, "student_profile", None)
+        return {
+            "id": other.id,
+            "username": other.username,
+            "display_name": other.display_name,
+            "role": other.role,
+            "programme": prof.programme if prof else "",
+            "faculty": prof.faculty if prof else "",
+            "year_of_study": prof.year_of_study if prof else None,
+            "avatar_color": prof.avatar_color if prof else "#4b6bfb",
+            "avatar_url": prof.avatar.url if (prof and prof.avatar) else "",
+            "availability_status": presence.get_presence_status(other, profile=prof),
+            "is_online": presence.is_user_online(other, profile=prof),
+            "last_seen": prof.last_seen if prof else None,
+        }
+
+    def get_unread_count(self, obj) -> int:
+        req_user = self.context.get("request_user")
+        if not req_user:
+            return 0
+        read_state = None
+        for rs in obj.read_states.all():
+            if rs.user_id == req_user.id:
+                read_state = rs
+                break
+        if not read_state or not read_state.last_read_message_id:
+            return obj.messages.exclude(sender=req_user).count()
+        return obj.messages.exclude(sender=req_user).filter(id__gt=read_state.last_read_message_id).count()
+
+
+class SendMessageSerializer(serializers.Serializer):
+    body = serializers.CharField(max_length=4000, required=False, allow_blank=True, default="")
+    message_type = serializers.ChoiceField(choices=DirectMessage.MessageType.choices, required=False, default=DirectMessage.MessageType.TEXT)
+    metadata = serializers.JSONField(required=False, default=dict)
+    is_ai_response = serializers.BooleanField(required=False, default=False)
+
+
+class StartThreadSerializer(serializers.Serializer):
+    recipient_username = serializers.CharField(max_length=150)
+    message = serializers.CharField(max_length=4000)
+    thread_type = serializers.ChoiceField(
+        choices=[MessageThread.Type.DIRECT, MessageThread.Type.CLASSMATES],
+        required=False,
+        default=MessageThread.Type.DIRECT,
+    )
+
+
+class GroupInviteSerializer(serializers.ModelSerializer):
+    thread_id = serializers.IntegerField(source="thread.id", read_only=True)
+    thread_title = serializers.CharField(source="thread.title", read_only=True)
+    thread_reason = serializers.CharField(source="thread.reason", read_only=True)
+    thread_description = serializers.CharField(source="thread.description", read_only=True)
+    thread_avatar_color = serializers.CharField(source="thread.avatar_color", read_only=True)
+    member_count = serializers.SerializerMethodField()
+    inviter_username = serializers.CharField(source="inviter.username", read_only=True)
+    inviter_name = serializers.CharField(source="inviter.display_name", read_only=True)
+
+    class Meta:
+        model = GroupInvite
+        fields = [
+            "id",
+            "thread_id",
+            "thread_title",
+            "thread_reason",
+            "thread_description",
+            "thread_avatar_color",
+            "member_count",
+            "inviter_username",
+            "inviter_name",
+            "status",
+            "created_at",
+        ]
+
+    def get_member_count(self, obj) -> int:
+        return obj.thread.participants.count()

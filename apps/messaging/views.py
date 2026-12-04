@@ -1,0 +1,701 @@
+import json
+import re
+
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework import generics
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.models import BlockedUser
+from apps.core.responses import ok
+
+from .models import DirectMessage, GroupInvite, MessageThread, StarredMessage, ThreadReadState, ThreadUserState
+from .serializers import (
+    DirectMessageSerializer,
+    GroupInviteSerializer,
+    MessageThreadListSerializer,
+    SendMessageSerializer,
+    StartThreadSerializer,
+)
+
+User = get_user_model()
+
+KUCONNECT_AI_CAPABILITIES = (
+    "Here is what `@kuconnectai` can help your group with:\n"
+    "1. **Project & Hackathon Collaboration**: Brainstorming ideas, breaking down tasks, architecture & troubleshooting for Web Programming, mobile/web apps, and Hackathons.\n"
+    "2. **Coding & Database Fundamentals**: Simple working code & debugging in Python, JavaScript, HTML/CSS, Java, VB.NET, and SQL.\n"
+    "3. **Kampala University Guidance**: Verified facts on tuition fees, admissions, courses, and campuses (Ggaba, Luwero, Jinja, Masaka, Mutundwe).\n\n"
+    "Type `@kuconnectai` followed by your project question or task!"
+)
+
+_MENTION_RE = re.compile(r"@(?:kuconnectai|ku-ai|ai)\b", re.I)
+
+
+def _answer_kuconnectai(thread, prompt_raw: str) -> str:
+    from apps.chatbot.models import AISettings
+    from apps.chatbot.orchestrator import get_provider
+    from apps.chatbot.providers import FallbackProvider, ProviderError
+    from apps.knowledge_base.retrieval import search_public
+
+    prompt = _MENTION_RE.sub("", prompt_raw).strip()
+    lower = prompt.lower()
+    if not prompt or any(p in lower for p in ("what can you do", "help me with", "capabilities")):
+        return KUCONNECT_AI_CAPABILITIES
+
+    hits = search_public(prompt, language="en", limit=2)
+    if hits:
+        top = hits[0].record
+        reply_text = getattr(top, "answer", None) or getattr(top, "content", "")[:700]
+        src = getattr(top, "source", None)
+        if src:
+            reply_text += f"\n\nSource: {src.name}"
+        return reply_text
+
+    cfg = AISettings.load()
+    provider = get_provider(cfg)
+    if not isinstance(provider, FallbackProvider):
+        group_ctx = f"Group: {thread.title or 'Study Chat'} | Focus/Reason: {thread.reason or 'General Study & Collaboration'}."
+        sys_prompt = (
+            "You are @kuconnectai, the AI project & study assistant inside KU Connect Messenger. "
+            f"{group_ctx} "
+            "Solve the specific project, coding (Python, JS, HTML/CSS, Java, VB.NET, SQL), or study task asked cleanly and concisely with practical steps or simple fundamental code. "
+            "At the end, add one brief line noting what else @kuconnectai can help this group with (project tasks, coding/SQL debugging, or Kampala University info). "
+            "Never invent official university fees, deadlines, or policies."
+        )
+        try:
+            resp = provider.generate_response(
+                [{"role": "user", "content": prompt}],
+                {"system_prompt": sys_prompt, "sources": [], "language": "en", "temperature": 0.25, "max_tokens": 550},
+            )
+            return resp.text
+        except ProviderError:
+            pass
+
+    return (
+        f"I received your task for **{thread.title or 'this chat'}** ({thread.reason or 'Study Group'}).\n\n"
+        + KUCONNECT_AI_CAPABILITIES
+    )
+
+
+class ThreadListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        deleted_ids = set(
+            ThreadUserState.objects.filter(user=request.user, is_deleted=True).values_list("thread_id", flat=True)
+        )
+        threads = (
+            request.user.message_threads.filter(is_deleted=False)
+            .exclude(id__in=deleted_ids)
+            .prefetch_related(
+                "participants",
+                "participants__student_profile",
+                "messages",
+                "messages__sender",
+                "read_states",
+                "user_states",
+                "group_invites",
+                "group_invites__invitee",
+            )
+            .order_by("-last_message_at")
+        )
+        serializer = MessageThreadListSerializer(threads, many=True, context={"request_user": request.user})
+        data = sorted(serializer.data, key=lambda t: (not t["is_pinned"],), reverse=False)
+        return ok(data)
+
+
+class StartThreadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = StartThreadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        target_username = data["recipient_username"].strip()
+        try:
+            recipient = User.objects.get(username__iexact=target_username, is_active=True)
+        except User.DoesNotExist:
+            return Response({"success": False, "message": f"User '{target_username}' not found"}, status=404)
+
+        if BlockedUser.objects.filter(
+            Q(blocker=request.user, blocked=recipient) | Q(blocker=recipient, blocked=request.user)
+        ).exists():
+            return Response({"success": False, "message": "Messaging is blocked between these accounts."}, status=403)
+
+        if hasattr(recipient, "student_profile") and not recipient.student_profile.allow_direct_messages:
+            if request.user.role not in (User.Role.ADMIN, User.Role.STAFF):
+                return Response(
+                    {"success": False, "message": "This student does not accept direct messages."},
+                    status=403,
+                )
+
+        existing = (
+            MessageThread.objects.filter(thread_type__in=[MessageThread.Type.DIRECT, MessageThread.Type.CLASSMATES])
+            .filter(participants=request.user)
+            .filter(participants=recipient)
+            .first()
+        )
+
+        if not existing:
+            thread = MessageThread.objects.create(
+                thread_type=data.get("thread_type", MessageThread.Type.DIRECT),
+                title=f"{request.user.username} & {recipient.username}",
+                created_by=request.user,
+            )
+            thread.participants.add(request.user, recipient)
+        else:
+            thread = existing
+            ThreadUserState.objects.filter(thread=thread, user=request.user).update(is_deleted=False, is_archived=False)
+
+        msg = DirectMessage.objects.create(
+            thread=thread,
+            sender=request.user,
+            body=data["message"].strip(),
+        )
+        thread.last_message_at = timezone.now()
+        thread.save(update_fields=["last_message_at"])
+
+        read_state, _ = ThreadReadState.objects.get_or_create(thread=thread, user=request.user)
+        read_state.last_read_message = msg
+        read_state.save()
+
+        return ok(
+            {
+                "thread_id": thread.id,
+                "message": DirectMessageSerializer(msg, context={"request_user": request.user}).data,
+            },
+            "Conversation started",
+            status=201,
+        )
+
+
+class CreateGroupThreadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        title = (request.data.get("title") or "").strip()
+        reason = (request.data.get("reason") or "").strip()
+        description = (request.data.get("description") or "").strip()
+        thread_type = MessageThread.Type.GROUP
+        usernames = request.data.get("participants") or []
+        if not title:
+            return Response({"success": False, "message": "Group name is required."}, status=400)
+
+        thread = MessageThread.objects.create(
+            thread_type=thread_type,
+            title=title[:150],
+            reason=reason[:200],
+            description=description[:300],
+            avatar_color=request.data.get("avatar_color") or "#4b6bfb",
+            created_by=request.user,
+        )
+        thread.participants.add(request.user)
+        invited_count = 0
+        if isinstance(usernames, list) and usernames:
+            blocked_ids = set(
+                BlockedUser.objects.filter(blocker=request.user).values_list("blocked_id", flat=True)
+            ) | set(
+                BlockedUser.objects.filter(blocked=request.user).values_list("blocker_id", flat=True)
+            )
+            users = User.objects.filter(username__in=usernames, is_active=True).exclude(
+                id__in=blocked_ids | {request.user.id}
+            )
+            for u in users:
+                GroupInvite.objects.update_or_create(
+                    thread=thread,
+                    invitee=u,
+                    defaults={
+                        "inviter": request.user,
+                        "status": GroupInvite.Status.PENDING,
+                        "responded_at": None,
+                    },
+                )
+                invited_count += 1
+
+        initial_msg = (request.data.get("initial_message") or "").strip()
+        if initial_msg:
+            DirectMessage.objects.create(thread=thread, sender=request.user, body=initial_msg)
+
+        thread_data = MessageThreadListSerializer(thread, context={"request_user": request.user}).data
+        msg = (
+            "Group created. Invitations sent to selected members."
+            if invited_count > 0
+            else "Group thread created"
+        )
+        return ok(thread_data, msg, status=201)
+
+
+class ThreadMessagesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied to thread"}, status=403)
+
+        messages = thread.messages.select_related("sender", "sender__student_profile").order_by("created_at")
+        starred_ids = set(
+            StarredMessage.objects.filter(user=request.user, message__thread=thread).values_list("message_id", flat=True)
+        )
+        other_read_max_id = 0
+        other_states = ThreadReadState.objects.filter(thread=thread).exclude(user=request.user).select_related("user__student_profile")
+        for st in other_states:
+            prof = getattr(st.user, "student_profile", None)
+            if prof and not prof.read_receipts_enabled:
+                continue
+            if st.last_read_message_id and st.last_read_message_id > other_read_max_id:
+                other_read_max_id = st.last_read_message_id
+
+        serializer = DirectMessageSerializer(
+            messages,
+            many=True,
+            context={
+                "request_user": request.user,
+                "starred_ids": starred_ids,
+                "other_read_max_id": other_read_max_id,
+            },
+        )
+        return ok(serializer.data)
+
+
+class SendMessageView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def post(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied to thread"}, status=403)
+
+        file_obj = request.FILES.get("attachment")
+        raw_data = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
+        if isinstance(raw_data.get("metadata"), str):
+            try:
+                raw_data["metadata"] = json.loads(raw_data["metadata"])
+            except ValueError:
+                raw_data["metadata"] = {}
+
+        serializer = SendMessageSerializer(data=raw_data)
+        serializer.is_valid(raise_exception=True)
+        body = (serializer.validated_data.get("body") or "").strip()
+        msg_type = serializer.validated_data.get("message_type") or DirectMessage.MessageType.TEXT
+        metadata = serializer.validated_data.get("metadata") or {}
+
+        if not body and not file_obj and msg_type == DirectMessage.MessageType.TEXT:
+            return Response({"success": False, "message": "Message body or attachment is required."}, status=400)
+
+        if file_obj:
+            if file_obj.size > 15 * 1024 * 1024:
+                return Response({"success": False, "message": "Attachment must be 15 MB or smaller."}, status=400)
+            mime = getattr(file_obj, "content_type", "") or ""
+            if msg_type == DirectMessage.MessageType.TEXT:
+                msg_type = DirectMessage.MessageType.IMAGE if mime.startswith("image/") else DirectMessage.MessageType.FILE
+
+        msg = DirectMessage.objects.create(
+            thread=thread,
+            sender=request.user,
+            message_type=msg_type,
+            body=body,
+            attachment=file_obj,
+            attachment_name=file_obj.name if file_obj else "",
+            attachment_mime=getattr(file_obj, "content_type", "") if file_obj else "",
+            attachment_size=file_obj.size if file_obj else None,
+            metadata=metadata,
+            is_ai_response=serializer.validated_data.get("is_ai_response", False),
+        )
+
+        now = timezone.now()
+        thread.last_message_at = now
+        thread.save(update_fields=["last_message_at"])
+        ThreadUserState.objects.filter(thread=thread).update(is_deleted=False)
+
+        read_state, _ = ThreadReadState.objects.get_or_create(thread=thread, user=request.user)
+        read_state.last_read_message = msg
+        read_state.save()
+
+        # Clear typing indicator for sender
+        cache.delete(f"typing:{thread.id}:{request.user.id}")
+
+        ai_reply_data = None
+        if _MENTION_RE.search(body):
+            reply_text = _answer_kuconnectai(thread, body)
+            ai_msg = DirectMessage.objects.create(
+                thread=thread,
+                sender=request.user,
+                body=f"[@kuconnectai]: {reply_text}",
+                is_ai_response=True,
+            )
+            ai_reply_data = DirectMessageSerializer(ai_msg, context={"request_user": request.user}).data
+
+        return ok(
+            {
+                "message": DirectMessageSerializer(msg, context={"request_user": request.user}).data,
+                "ai_reply": ai_reply_data,
+            },
+            "Message sent",
+            status=201,
+        )
+
+
+class MarkThreadReadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+
+        latest = thread.messages.order_by("-id").first()
+        if latest:
+            read_state, _ = ThreadReadState.objects.get_or_create(thread=thread, user=request.user)
+            read_state.last_read_message = latest
+            read_state.save()
+
+        return ok({"thread_id": thread.id}, "Marked as read")
+
+
+class UnreadMessagesCountView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        count = 0
+        deleted_ids = set(
+            ThreadUserState.objects.filter(user=request.user, is_deleted=True).values_list("thread_id", flat=True)
+        )
+        threads = request.user.message_threads.filter(is_deleted=False).exclude(id__in=deleted_ids).prefetch_related("messages", "read_states")
+        for t in threads:
+            rs = t.read_states.filter(user=request.user).first()
+            if not rs or not rs.last_read_message_id:
+                count += t.messages.exclude(sender=request.user).count()
+            else:
+                count += t.messages.exclude(sender=request.user).filter(id__gt=rs.last_read_message_id).count()
+        return ok({"unread_count": count})
+
+
+class ThreadPreferencesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        state, _ = ThreadUserState.objects.get_or_create(thread=thread, user=request.user)
+        for field in ("is_muted", "is_pinned", "is_archived", "is_marked", "is_favourite", "tts_auto_read", "tts_speed"):
+            if field in request.data:
+                setattr(state, field, request.data[field])
+        state.save()
+        return ok(
+            {
+                "thread_id": thread.id,
+                "is_muted": state.is_muted,
+                "is_pinned": state.is_pinned,
+                "is_archived": state.is_archived,
+                "is_marked": state.is_marked,
+                "is_favourite": state.is_favourite,
+                "tts_auto_read": state.tts_auto_read,
+                "tts_speed": state.tts_speed,
+            },
+            "Thread preferences updated",
+        )
+
+
+class DeleteThreadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        now = timezone.now()
+        state, _ = ThreadUserState.objects.get_or_create(thread=thread, user=request.user)
+        state.is_deleted = True
+        state.deleted_at = now
+        state.save(update_fields=["is_deleted", "deleted_at", "updated_at"])
+
+        participant_ids = set(thread.participants.values_list("id", flat=True))
+        deleted_for_ids = set(
+            ThreadUserState.objects.filter(thread=thread, is_deleted=True).values_list("user_id", flat=True)
+        )
+        if (
+            (thread.created_by_id == request.user.id and request.query_params.get("permanent") == "true")
+            or (participant_ids and participant_ids.issubset(deleted_for_ids))
+        ):
+            thread.is_deleted = True
+            thread.deleted_at = now
+            thread.deleted_by = request.user
+            thread.save(update_fields=["is_deleted", "deleted_at", "deleted_by"])
+
+        return ok(None, "Conversation moved to Recycle Bin")
+
+
+class ThreadSettingsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        if "title" in request.data and request.data["title"].strip():
+            thread.title = request.data["title"].strip()[:150]
+        if "reason" in request.data:
+            thread.reason = (request.data["reason"] or "").strip()[:200]
+        if "description" in request.data:
+            thread.description = request.data["description"].strip()[:300]
+        if "avatar_color" in request.data:
+            thread.avatar_color = request.data["avatar_color"][:20]
+        thread.save()
+        if "add_username" in request.data and (request.data["add_username"] or "").strip():
+            target_uname = request.data["add_username"].strip()
+            u = User.objects.filter(username__iexact=target_uname, is_active=True).first()
+            if u and u.id != request.user.id:
+                is_blocked = BlockedUser.objects.filter(
+                    Q(blocker=request.user, blocked=u) | Q(blocker=u, blocked=request.user)
+                ).exists()
+                already_in = thread.participants.filter(id=u.id).exists()
+                if not is_blocked and not already_in:
+                    if thread.thread_type == MessageThread.Type.GROUP:
+                        GroupInvite.objects.update_or_create(
+                            thread=thread,
+                            invitee=u,
+                            defaults={
+                                "inviter": request.user,
+                                "status": GroupInvite.Status.PENDING,
+                                "responded_at": None,
+                            },
+                        )
+                    else:
+                        thread.participants.add(u)
+        if "remove_username" in request.data:
+            u = User.objects.filter(username__iexact=request.data["remove_username"].strip()).first()
+            if u and u.id != thread.created_by_id:
+                thread.participants.remove(u)
+        return ok(MessageThreadListSerializer(thread, context={"request_user": request.user}).data, "Thread settings saved")
+
+
+class GroupInviteListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        qs = (
+            GroupInvite.objects.filter(invitee=request.user, status=GroupInvite.Status.PENDING)
+            .select_related("thread", "inviter")
+            .prefetch_related("thread__participants")
+        )
+        return ok(GroupInviteSerializer(qs, many=True).data)
+
+
+class RespondGroupInviteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        invite = generics.get_object_or_404(
+            GroupInvite, pk=pk, invitee=request.user, status=GroupInvite.Status.PENDING
+        )
+        action = (request.data.get("action") or "").strip().lower()
+        if action == "accept":
+            invite.status = GroupInvite.Status.ACCEPTED
+            invite.responded_at = timezone.now()
+            invite.save(update_fields=["status", "responded_at"])
+            invite.thread.participants.add(request.user)
+            ThreadUserState.objects.filter(thread=invite.thread, user=request.user).update(
+                is_deleted=False, is_archived=False
+            )
+            return ok(
+                {
+                    "invite_id": invite.id,
+                    "status": invite.status,
+                    "thread": MessageThreadListSerializer(
+                        invite.thread, context={"request_user": request.user}
+                    ).data,
+                },
+                "Group chat invitation accepted",
+            )
+        if action == "decline":
+            invite.status = GroupInvite.Status.DECLINED
+            invite.responded_at = timezone.now()
+            invite.save(update_fields=["status", "responded_at"])
+            return ok({"invite_id": invite.id, "status": invite.status}, "Group chat invitation declined")
+        return Response({"success": False, "message": "Action must be 'accept' or 'decline'."}, status=400)
+
+
+class ToggleStarMessageView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        msg = generics.get_object_or_404(DirectMessage, pk=pk)
+        if not msg.thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        existing = StarredMessage.objects.filter(user=request.user, message=msg).first()
+        if existing:
+            existing.delete()
+            return ok({"message_id": msg.id, "is_starred": False}, "Removed from Starred")
+        StarredMessage.objects.create(user=request.user, message=msg)
+        return ok({"message_id": msg.id, "is_starred": True}, "Added to Starred")
+
+
+class VotePollView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        msg = generics.get_object_or_404(DirectMessage, pk=pk, message_type=DirectMessage.MessageType.POLL)
+        if not msg.thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        option_index = request.data.get("option_index")
+        meta = dict(msg.metadata or {})
+        options = list(meta.get("options") or [])
+        if not isinstance(option_index, int) or option_index < 0 or option_index >= len(options):
+            return Response({"success": False, "message": "Invalid poll option."}, status=400)
+        for opt in options:
+            voters = list(opt.get("voters") or [])
+            if request.user.username in voters:
+                voters.remove(request.user.username)
+            opt["voters"] = voters
+        options[option_index]["voters"] = list(options[option_index].get("voters") or []) + [request.user.username]
+        meta["options"] = options
+        msg.metadata = meta
+        msg.save(update_fields=["metadata"])
+        return ok(DirectMessageSerializer(msg, context={"request_user": request.user}).data, "Vote recorded")
+
+
+class StarredMessagesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        starred = (
+            StarredMessage.objects.filter(user=request.user)
+            .select_related("message", "message__sender", "message__sender__student_profile", "message__thread")
+            .order_by("-created_at")
+        )
+        msgs = [s.message for s in starred]
+        starred_ids = {m.id for m in msgs}
+        return ok(
+            DirectMessageSerializer(
+                msgs, many=True, context={"request_user": request.user, "starred_ids": starred_ids}
+            ).data
+        )
+
+
+class SharedResourcesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        msgs = (
+            DirectMessage.objects.filter(
+                thread__participants=request.user,
+                message_type__in=[DirectMessage.MessageType.FILE, DirectMessage.MessageType.STUDY_INVITE],
+            )
+            .select_related("sender", "sender__student_profile", "thread")
+            .order_by("-created_at")[:100]
+        )
+        return ok(DirectMessageSerializer(msgs, many=True, context={"request_user": request.user}).data)
+
+
+class MediaLibraryView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        msgs = (
+            DirectMessage.objects.filter(
+                thread__participants=request.user,
+                message_type=DirectMessage.MessageType.IMAGE,
+            )
+            .select_related("sender", "sender__student_profile", "thread")
+            .order_by("-created_at")[:100]
+        )
+        return ok(DirectMessageSerializer(msgs, many=True, context={"request_user": request.user}).data)
+
+
+class GlobalMessageSearchView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        q = (request.query_params.get("q") or "").strip()
+        if len(q) < 2:
+            return ok([])
+        msgs = (
+            DirectMessage.objects.filter(thread__participants=request.user)
+            .filter(
+                Q(body__icontains=q)
+                | Q(attachment_name__icontains=q)
+                | Q(sender__username__icontains=q)
+                | Q(sender__first_name__icontains=q)
+                | Q(sender__last_name__icontains=q)
+            )
+            .select_related("sender", "sender__student_profile", "thread")
+            .order_by("-created_at")[:40]
+        )
+        return ok(DirectMessageSerializer(msgs, many=True, context={"request_user": request.user}).data)
+
+
+class TypingIndicatorView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        prof = getattr(request.user, "student_profile", None)
+        if prof and not prof.typing_indicators_enabled:
+            return ok({"typing": []})
+        is_typing = bool(request.data.get("is_typing", True))
+        key = f"typing:{thread.id}:{request.user.id}"
+        if is_typing:
+            cache.set(key, request.user.display_name, timeout=7)
+        else:
+            cache.delete(key)
+        return ok({"ok": True})
+
+    def get(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        typers = []
+        for p in thread.participants.exclude(id=request.user.id):
+            val = cache.get(f"typing:{thread.id}:{p.id}")
+            if val:
+                typers.append(val)
+        return ok({"typing": typers})
+
+
+class AudioRoomView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk=None):
+        active_rooms = []
+        for t in request.user.message_threads.all():
+            members = cache.get(f"audio_room:{t.id}") or []
+            if members:
+                active_rooms.append({"thread_id": t.id, "title": t.title or "Study Audio Room", "participants": members})
+        return ok(active_rooms)
+
+    def post(self, request, pk):
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        if not thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        action = request.data.get("action") or "join"
+        key = f"audio_room:{thread.id}"
+        members = list(cache.get(key) or [])
+        entry = {"username": request.user.username, "display_name": request.user.display_name}
+        members = [m for m in members if m["username"] != request.user.username]
+        if action == "join":
+            members.append(entry)
+            cache.set(key, members, timeout=3600)
+            if request.data.get("announce"):
+                DirectMessage.objects.create(
+                    thread=thread,
+                    sender=request.user,
+                    message_type=DirectMessage.MessageType.AUDIO_CALL,
+                    body=f"{request.user.display_name} started a live Study Audio Room.",
+                )
+        else:
+            if members:
+                cache.set(key, members, timeout=3600)
+            else:
+                cache.delete(key)
+        return ok({"thread_id": thread.id, "participants": members})
