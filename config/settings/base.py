@@ -24,6 +24,16 @@ if _fly_app:
     if _fly_host not in ALLOWED_HOSTS:
         ALLOWED_HOSTS.append(_fly_host)
 
+_vercel_hosts = []
+for _vercel_var in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_BRANCH_URL"):
+    _raw_host = env(_vercel_var, default="").strip()
+    if _raw_host:
+        _clean_host = _raw_host.replace("https://", "").replace("http://", "").rstrip("/")
+        if _clean_host and _clean_host not in _vercel_hosts:
+            _vercel_hosts.append(_clean_host)
+        if _clean_host and _clean_host not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(_clean_host)
+
 APP_VERSION = env("APP_VERSION", default=env("GIT_COMMIT", default="dev"))[:12]
 DJANGO_ADMIN_URL = env("DJANGO_ADMIN_URL", default="django-admin/")
 
@@ -160,6 +170,10 @@ SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_HTTPONLY = True
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
+for _v_host in _vercel_hosts:
+    _v_origin = f"https://{_v_host}"
+    if _v_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_v_origin)
 
 # CORS is only needed for local development and Vercel preview deployments.
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])

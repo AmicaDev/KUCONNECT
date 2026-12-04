@@ -13,6 +13,9 @@ def _load_prod(monkeypatch, **env):
         "APP_HOST",
         "RAILWAY_PUBLIC_DOMAIN",
         "FLY_APP_NAME",
+        "VERCEL_URL",
+        "VERCEL_PROJECT_PRODUCTION_URL",
+        "VERCEL_BRANCH_URL",
         "RENDER_EXTERNAL_HOSTNAME",
     ):
         monkeypatch.delenv(key, raising=False)
