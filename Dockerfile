@@ -1,10 +1,10 @@
-# ---- Stage 1: Build React 18 + Vite frontend bundle ----
+# ---- Stage 1: Build single unified React 18 + Vite frontend bundle ----
 FROM node:20-alpine AS frontend-builder
 
-WORKDIR /src/frontend/messenger-app
-COPY frontend/messenger-app/package*.json ./
+WORKDIR /src/frontend
+COPY frontend/package*.json ./
 RUN npm ci
-COPY frontend/messenger-app/ ./
+COPY frontend/ ./
 RUN npm run build
 
 # ---- Stage 2: Production Django + Gunicorn runtime (Supabase PostgreSQL + Storage) ----
@@ -26,7 +26,7 @@ COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY . .
-COPY --from=frontend-builder /src/frontend/messenger-dist ./frontend/messenger-dist
+COPY --from=frontend-builder /src/frontend/dist ./frontend/dist
 
 RUN chmod +x ./scripts/start.sh ./build.sh && \
     SECRET_KEY=build-only-collectstatic \

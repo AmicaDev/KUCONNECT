@@ -3,9 +3,9 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
-  base: "/messenger-dist/",
+  base: "/",
   build: {
-    outDir: "../messenger-dist",
+    outDir: "dist",
     emptyOutDir: true,
   },
   server: {

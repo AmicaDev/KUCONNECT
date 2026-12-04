@@ -1,9 +1,6 @@
 // Shell-only service worker. It never caches /api/ responses or any private content.
-const VERSION = "ku-shell-v3";
-const SHELL = [
-  "/offline.html", "/css/variables.css", "/css/base.css", "/css/components.css",
-  "/css/layout.css", "/css/landing.css", "/css/auth.css", "/css/chat.css", "/images/ku-logo.svg",
-];
+const VERSION = "ku-shell-v4";
+const SHELL = ["/", "/images/ku-logo.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -24,7 +21,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/")) return; // never cache API traffic
 
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("/offline.html")));
+    event.respondWith(fetch(request).catch(() => caches.match("/")));
     return;
   }
   if (SHELL.includes(url.pathname)) {

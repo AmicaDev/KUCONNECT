@@ -1,6 +1,6 @@
 # Deploying KU Connect with Supabase & Docker / Container Hosting
 
-This repository is configured to run Django + Gunicorn + the compiled React 18 / Vite frontend (`frontend/messenger-dist`) against **Supabase PostgreSQL** and **Supabase S3-Compatible Storage** (with no Render dependencies).
+This repository is configured to run Django + Gunicorn + the compiled React 18 / Vite frontend (`frontend/dist`) against **Supabase PostgreSQL** and **Supabase S3-Compatible Storage** (with no Render dependencies).
 
 ---
 
@@ -42,14 +42,14 @@ docker compose -f docker-compose.prod.yml up -d --build
 ```
 
 The multi-stage `Dockerfile`:
-1. Compiles the React/Vite app (`frontend/messenger-app` -> `frontend/messenger-dist`).
+1. Compiles the React/Vite app (`frontend/` -> `frontend/dist`).
 2. Installs Python dependencies (`requirements.txt`), collects Django static files via WhiteNoise, runs `USE_DIRECT_DB=True python manage.py migrate --no-input` in `scripts/start.sh`, and starts Gunicorn on `PORT=8000`.
 
-### Platform Hosting (Railway / Fly.io / Heroku-style Buildpacks)
+### Platform Hosting (Vercel Single Project / Railway / Fly.io)
 
+- **Vercel (single full-stack project):** Root `vercel.json` runs `scripts/vercel_build.sh` (compiling `frontend/` -> `frontend/dist/` and collecting static files) so one Vercel project serves both the unified React frontend (Chatbot, Messenger, Quizzes, Admin) and Django REST API.
 - **Dockerfile platforms (Fly.io, Railway, Cloud Run):** Deploy directly using root `Dockerfile`.
 - **Procfile / Buildpack platforms:** `build.sh` builds the React frontend, collects static files, and migrates; `Procfile` declares `release` and `web` processes.
-- **Separate Vercel Frontend (optional):** Update the rewrite target in `frontend/vercel.json` to your backend domain and deploy `frontend/`.
 
 ---
 

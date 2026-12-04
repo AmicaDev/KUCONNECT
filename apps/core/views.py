@@ -82,20 +82,27 @@ def server_error(request):
 
 
 def serve_frontend(request, path=""):
-    """Serves frontend static assets and the React/Vite SPA."""
+    """Serves compiled React/Vite frontend assets (frontend/dist) and SPA routes."""
     from django.views.static import serve
 
     fe_root = (settings.BASE_DIR / "frontend").resolve()
+    fe_dist = (fe_root / "dist").resolve()
+    fe_public = (fe_root / "public").resolve()
     clean_path = path.strip("/")
+
     if clean_path:
-        target = (fe_root / clean_path).resolve()
-        if not target.is_relative_to(fe_root):
-            return HttpResponseNotFound("Not found")
-        if target.exists() and target.is_file():
-            return serve(request, clean_path, document_root=fe_root)
-        if clean_path.startswith(("images/", "messenger-dist/assets/")):
+        for base_dir in (fe_dist, fe_public):
+            if not base_dir.exists():
+                continue
+            target = (base_dir / clean_path).resolve()
+            if not target.is_relative_to(base_dir):
+                return HttpResponseNotFound("Not found")
+            if target.exists() and target.is_file():
+                return serve(request, clean_path, document_root=base_dir)
+        if clean_path.startswith(("assets/", "images/")):
             return HttpResponseNotFound("Asset not found")
-    react_entry = fe_root / "messenger-dist" / "index.html"
+
+    react_entry = fe_dist / "index.html"
     if react_entry.exists():
-        return serve(request, "messenger-dist/index.html", document_root=fe_root)
-    return serve(request, "messenger-app/index.html", document_root=fe_root)
+        return serve(request, "index.html", document_root=fe_dist)
+    return serve(request, "index.html", document_root=fe_root)

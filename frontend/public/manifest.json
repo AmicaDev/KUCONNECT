@@ -1,0 +1,13 @@
+{
+  "name": "KU Connect",
+  "short_name": "KU Connect",
+  "description": "Kampala University's AI assistant and student community.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a1226",
+  "theme_color": "#12306b",
+  "icons": [
+    { "src": "/images/ku-logo.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
