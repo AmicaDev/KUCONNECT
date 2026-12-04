@@ -98,11 +98,11 @@ TEMPLATES = [
 ]
 
 # ---------------------------------------------------------------- database / cache (Supabase PostgreSQL ready)
-_db_var = (
-    "DIRECT_DATABASE_URL"
-    if env.bool("USE_DIRECT_DB", default=False) and env("DIRECT_DATABASE_URL", default="")
-    else "DATABASE_URL"
-)
+_direct_candidates = ("DIRECT_DATABASE_URL", "POSTGRES_URL_NON_POOLING", "DATABASE_URL", "POSTGRES_URL")
+_runtime_candidates = ("DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL", "DIRECT_DATABASE_URL")
+_candidates = _direct_candidates if env.bool("USE_DIRECT_DB", default=False) else _runtime_candidates
+_db_var = next((k for k in _candidates if env(k, default="").strip()), "DATABASE_URL")
+
 DATABASES = {
     "default": env.db(
         _db_var, default="postgres://postgres:postgres@localhost:5432/kuconnect"
@@ -111,23 +111,33 @@ DATABASES = {
 _db_cfg = DATABASES["default"]
 _db_opts = dict(_db_cfg.get("OPTIONS") or {})
 _had_pgbouncer = bool(_db_opts.pop("pgbouncer", None))
+for _non_libpq_opt in ("supa", "connection_limit", "pool_timeout", "schema"):
+    _db_opts.pop(_non_libpq_opt, None)
+
+_is_postgres = "postgresql" in (_db_cfg.get("ENGINE") or "")
 _db_host = (_db_cfg.get("HOST") or "").lower()
 _is_supabase = ("supabase.co" in _db_host) or ("supabase.com" in _db_host)
 _is_tx_pooler = (
     env.bool("SUPABASE_USE_TRANSACTION_POOLER", default=False)
     or str(_db_cfg.get("PORT", "")) == "6543"
     or _had_pgbouncer
+    or bool(env("VERCEL", default=""))
 )
+if _is_postgres:
+    _db_opts.setdefault("connect_timeout", env.int("DB_CONNECT_TIMEOUT", default=10))
 if _is_supabase or env("DB_SSLMODE", default=""):
     _db_opts.setdefault("sslmode", env("DB_SSLMODE", default="require"))
 if _is_tx_pooler:
     _db_cfg["CONN_MAX_AGE"] = 0
     _db_cfg["DISABLE_SERVER_SIDE_CURSORS"] = True
-    _db_opts["prepare_threshold"] = None
+    if _is_postgres:
+        _db_opts["prepare_threshold"] = None
 else:
     _db_cfg["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
 if _db_opts:
     _db_cfg["OPTIONS"] = _db_opts
+else:
+    _db_cfg.pop("OPTIONS", None)
 _db_cfg["CONN_HEALTH_CHECKS"] = True
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

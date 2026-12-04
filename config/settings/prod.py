@@ -13,7 +13,10 @@ if not SECRET_KEY or SECRET_KEY in {"change-me", "dev-only-insecure-key-never-us
     raise ImproperlyConfigured("SECRET_KEY must be set to a strong, unique value.")
 if not ALLOWED_HOSTS:
     raise ImproperlyConfigured("ALLOWED_HOSTS must be set.")
-if "DATABASE_URL" not in os.environ and "DIRECT_DATABASE_URL" not in os.environ:
+if not any(
+    os.environ.get(k)
+    for k in ("DATABASE_URL", "DIRECT_DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL")
+):
     raise ImproperlyConfigured("DATABASE_URL (Supabase PostgreSQL) must be set.")
 
 # Require TLS for production database connections (Supabase PostgreSQL).
