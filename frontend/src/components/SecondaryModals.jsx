@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Check, Search, Star, UserCheck, UserPlus, X } from "lucide-react";
+import { Check, Download, Search, Star, UserCheck, UserPlus, X } from "lucide-react";
 import { api } from "../api";
+import { downloadImageWithLogo } from "../utils/imageDownload";
 import { Avatar } from "./Avatar";
 
 export function NewChatModal({ open, onClose, onStartChat }) {
@@ -396,10 +397,25 @@ export function SectionPanel({ section, onJumpToThread, onStartDirectChat, onSav
         ) : section === "media" ? (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: "12px" }}>
             {items.map((m) => (
-              <a key={m.id} href={m.attachment_url} target="_blank" rel="noreferrer" className="ku-card" style={{ padding: 0, overflow: "hidden" }}>
-                <img src={m.attachment_url} alt={m.attachment_name} style={{ width: "100%", height: "140px", objectFit: "cover" }} />
-                <div style={{ padding: "8px", fontSize: "11.5px", color: "var(--text-muted)" }}>{m.sender_name}</div>
-              </a>
+              <div key={m.id} className="ku-card" style={{ padding: 0, overflow: "hidden" }}>
+                <a href={m.attachment_url} target="_blank" rel="noreferrer" style={{ display: "block" }}>
+                  <img src={m.attachment_url} alt={m.attachment_name} style={{ width: "100%", height: "140px", objectFit: "cover", display: "block" }} />
+                </a>
+                <div style={{ padding: "8px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                  <span style={{ fontSize: "11.5px", color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {m.sender_name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => downloadImageWithLogo(m.attachment_url, m.attachment_name || "kuconnect-media.png")}
+                    className="msg-icon-btn"
+                    title="Download with KU logo"
+                    style={{ width: "26px", height: "26px", flexShrink: 0 }}
+                  >
+                    <Download size={13} />
+                  </button>
+                </div>
+              </div>
             ))}
           </div>
         ) : (

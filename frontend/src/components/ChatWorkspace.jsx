@@ -5,6 +5,7 @@ import {
   Check,
   CheckCheck,
   Copy,
+  Download,
   FileText,
   Flag,
   Image as ImageIcon,
@@ -27,6 +28,7 @@ import {
 import { api } from "../api";
 import { speakText, startDictation, stopSpeaking } from "../utils/audio";
 import { copyToClipboard, getChatTypographyStyle } from "../utils/chatAppearance";
+import { downloadImageWithLogo } from "../utils/imageDownload";
 import { Avatar } from "./Avatar";
 
 const EMOJIS = ["👍", "❤️", "😂", "🎓", "📚", "🔥", "✅", "🙏", "💡", "👏"];
@@ -66,6 +68,7 @@ export function ChatWorkspace({
   const [reportedMsgIds, setReportedMsgIds] = useState({});
   const lastTypingPingRef = useRef(0);
   const [lightboxUrl, setLightboxUrl] = useState(null);
+  const [lightboxName, setLightboxName] = useState("kuconnect-image.png");
 
   const [pollQuestion, setPollQuestion] = useState("");
   const [pollOptions, setPollOptions] = useState(["", ""]);
@@ -472,18 +475,45 @@ export function ChatWorkspace({
                           {prefs.auto_download_media === "manual" ? (
                             <button
                               type="button"
-                              onClick={() => setLightboxUrl(m.attachment_url)}
+                              onClick={() => {
+                                setLightboxUrl(m.attachment_url);
+                                setLightboxName(m.attachment_name || "kuconnect-image.png");
+                              }}
                               style={{ background: "rgba(0,0,0,0.1)", border: "none", padding: "6px 10px", borderRadius: "8px", fontSize: "12px" }}
                             >
                               Load Image: {m.attachment_name}
                             </button>
                           ) : (
-                            <img
-                              src={m.attachment_url}
-                              alt={m.attachment_name || "Uploaded"}
-                              onClick={() => setLightboxUrl(m.attachment_url)}
-                              style={{ maxHeight: "240px", maxWidth: "100%", borderRadius: "10px", cursor: "pointer" }}
-                            />
+                            <div>
+                              <img
+                                src={m.attachment_url}
+                                alt={m.attachment_name || "Uploaded"}
+                                onClick={() => {
+                                  setLightboxUrl(m.attachment_url);
+                                  setLightboxName(m.attachment_name || "kuconnect-image.png");
+                                }}
+                                style={{ maxHeight: "240px", maxWidth: "100%", borderRadius: "10px", cursor: "pointer", display: "block" }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => downloadImageWithLogo(m.attachment_url, m.attachment_name || "kuconnect-image.png")}
+                                style={{
+                                  marginTop: "6px",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  border: "none",
+                                  borderRadius: "8px",
+                                  padding: "4px 9px",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  background: "rgba(0,0,0,0.18)",
+                                  color: "inherit",
+                                }}
+                              >
+                                <Download size={12} /> Download
+                              </button>
+                            </div>
                           )}
                         </div>
                       )}
@@ -866,8 +896,24 @@ export function ChatWorkspace({
       )}
 
       {lightboxUrl && (
-        <div onClick={() => setLightboxUrl(null)} className="ku-modal-backdrop" style={{ background: "rgba(0,0,0,0.85)" }}>
-          <img src={lightboxUrl} alt="Preview" style={{ maxHeight: "90vh", maxWidth: "90vw", borderRadius: "14px" }} />
+        <div
+          onClick={() => setLightboxUrl(null)}
+          className="ku-modal-backdrop"
+          style={{ background: "rgba(0,0,0,0.85)", flexDirection: "column", gap: "12px" }}
+        >
+          <img src={lightboxUrl} alt="Preview" style={{ maxHeight: "82vh", maxWidth: "90vw", borderRadius: "14px" }} />
+          <div style={{ display: "flex", gap: "10px" }} onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => downloadImageWithLogo(lightboxUrl, lightboxName)}
+              className="ku-btn-primary"
+            >
+              <Download size={15} /> Download Image
+            </button>
+            <button type="button" onClick={() => setLightboxUrl(null)} className="ku-nav-pill" style={{ background: "#fff", color: "#0f172a" }}>
+              Close
+            </button>
+          </div>
         </div>
       )}
     </main>

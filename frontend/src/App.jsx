@@ -337,8 +337,31 @@ export function App() {
 
   if (!authChecked) {
     return (
-      <div style={{ display: "flex", height: "100vh", alignItems: "center", justifyContent: "center" }}>
-        <span style={{ fontSize: "14px", color: "var(--text-muted)" }}>Loading KUCONNECT AI...</span>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: "14px",
+          height: "100vh",
+          alignItems: "center",
+          justifyContent: "center",
+          background: "var(--bg-main)",
+        }}
+      >
+        <img
+          src="/images/ku-app-icon-192.png"
+          alt="Kampala University"
+          style={{
+            width: "92px",
+            height: "92px",
+            borderRadius: "20px",
+            objectFit: "cover",
+            boxShadow: "0 10px 28px rgba(0, 0, 0, 0.35)",
+          }}
+        />
+        <span style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-muted)" }}>
+          Loading KUCONNECT AI...
+        </span>
       </div>
     );
   }

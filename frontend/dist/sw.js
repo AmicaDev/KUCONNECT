@@ -1,6 +1,13 @@
 // Shell-only service worker. It never caches /api/ responses or any private content.
-const VERSION = "ku-shell-v4";
-const SHELL = ["/", "/images/ku-logo.svg"];
+const VERSION = "ku-shell-v5";
+const SHELL = [
+  "/",
+  "/manifest.json",
+  "/images/ku-app-icon-192.png",
+  "/images/ku-app-icon-512.png",
+  "/images/ku-app-logo.png",
+  "/images/ku-official-logo.png",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -64,7 +64,7 @@ export function AppSideNav({
               fontSize: "14px",
             }}
           >
-            <img src="/images/ku-logo.svg" alt="KU" style={{ width: "30px", height: "30px", borderRadius: "50%" }} />
+            <img src="/images/ku-app-icon-192.png" alt="Kampala University" style={{ width: "34px", height: "34px", borderRadius: "8px", objectFit: "cover" }} />
             <span>KUCONNECT AI</span>
           </button>
 
