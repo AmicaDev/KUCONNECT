@@ -72,13 +72,14 @@
 }
 
 .home-brand img {
-  width: 38px;
-  height: 38px;
+  height: 40px;
+  width: auto;
+  max-width: 150px;
   flex-shrink: 0;
   object-fit: contain;
-  border-radius: 50%;
+  border-radius: 8px;
   background: #ffffff;
-  padding: 2px;
+  padding: 3px 6px;
 }
 
 @media (max-width: 480px) {
@@ -87,8 +88,10 @@
     gap: 8px;
   }
   .home-brand img {
-    width: 30px;
     height: 30px;
+    width: auto;
+    max-width: 112px;
+    padding: 2px 5px;
   }
   .home-brand-title {
     font-size: 13px;

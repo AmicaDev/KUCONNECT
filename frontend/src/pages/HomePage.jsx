@@ -59,7 +59,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
         {/* Top Glassmorphic Navbar */}
         <header className="home-navbar">
           <a href="#top" className="home-brand">
-            <img src="/images/ku-logo.svg" alt="Kampala University" />
+            <img src="/images/ku-official-logo.png" alt="Kampala University (Original)" />
             <div>
               <div className="home-brand-title">KUCONNECT AI</div>
               <div className="home-brand-sub">AI CHAT &amp; MESSENGER</div>

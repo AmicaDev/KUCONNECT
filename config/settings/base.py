@@ -109,6 +109,9 @@ DATABASES = {
     )
 }
 _db_cfg = DATABASES["default"]
+_override_db_password = env("DB_PASSWORD", default="")
+if _override_db_password:
+    _db_cfg["PASSWORD"] = _override_db_password
 _db_opts = dict(_db_cfg.get("OPTIONS") or {})
 _had_pgbouncer = bool(_db_opts.pop("pgbouncer", None))
 for _non_libpq_opt in ("supa", "connection_limit", "pool_timeout", "schema"):
