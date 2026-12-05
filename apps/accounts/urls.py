@@ -40,6 +40,9 @@ urlpatterns = [
     path("profile/<str:username>/", views.PublicUserProfileView.as_view(), name="public-profile"),
     path("guest/", views.GuestSessionView.as_view(), name="guest"),
     path("users/", views.UserManagementViewSet.as_view({"get": "list"}), name="users-list"),
+    path("users/create/", views.AdminCreateUserView.as_view(), name="admin-create-user"),
     path("users/<int:pk>/", views.UserManagementViewSet.as_view({"get": "retrieve", "patch": "partial_update"}), name="users-detail"),
     path("audit-logs/", views.AuditLogListView.as_view(), name="audit-logs"),
+    path("moderation/audit-logs/", views.ModeratorAuditLogView.as_view(), name="mod-audit-logs"),
+    path("moderation/users/<int:pk>/action/", views.ModeratorMuteUserView.as_view(), name="mod-user-action"),
 ]

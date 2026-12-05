@@ -77,6 +77,7 @@ def register_user(
     last_name="",
     registration_type="STUDENT",
     education_level="",
+    institution_type="UNIVERSITY",
     university="",
     department="",
     programme="",
@@ -103,6 +104,9 @@ def register_user(
             StudentProfile.objects.create(
                 user=user,
                 registration_type=reg_type if reg_type in _REG_TYPE_TO_ROLE else "STUDENT",
+                institution_type=(institution_type or "UNIVERSITY").upper()
+                if (institution_type or "").upper() in ("UNIVERSITY", "SECONDARY")
+                else "UNIVERSITY",
                 education_level=(education_level or "").strip()[:60],
                 university=uni,
                 department=dept,

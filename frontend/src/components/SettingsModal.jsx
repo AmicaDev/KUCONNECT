@@ -39,8 +39,16 @@ export function SettingsModal({
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [programme, setProgramme] = useState("");
+  const [institutionType, setInstitutionType] = useState("UNIVERSITY");
+  const [phone, setPhone] = useState("");
   const [bio, setBio] = useState("");
   const [yearOfStudy, setYearOfStudy] = useState("");
+  const [newUsername, setNewUsername] = useState("");
+  const [usernameStatus, setUsernameStatus] = useState("");
+  const [currPwd, setCurrPwd] = useState("");
+  const [nextPwd, setNextPwd] = useState("");
+  const [confirmNextPwd, setConfirmNextPwd] = useState("");
+  const [pwdStatus, setPwdStatus] = useState("");
 
   const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -56,6 +64,9 @@ export function SettingsModal({
       setFirstName(profile.first_name || "");
       setLastName(profile.last_name || "");
       setProgramme(profile.programme || "");
+      setInstitutionType(profile.institution_type || "UNIVERSITY");
+      setPhone(profile.phone || "");
+      setNewUsername(profile.username || "");
       setBio(profile.bio || "");
       setYearOfStudy(profile.year_of_study ? String(profile.year_of_study) : "");
     }
@@ -95,6 +106,8 @@ export function SettingsModal({
         first_name: firstName,
         last_name: lastName,
         programme,
+        institution_type: institutionType,
+        phone: phone.trim(),
         bio,
         year_of_study: yearOfStudy ? Number(yearOfStudy) : null,
       });
@@ -135,8 +148,8 @@ export function SettingsModal({
   const segBtnStyle = (active) => ({
     padding: "9px 12px",
     borderRadius: "10px",
-    border: active ? "1px solid var(--brand-blue)" : "1px solid var(--border-color)",
-    background: active ? "rgba(75, 107, 251, 0.1)" : "var(--bg-input)",
+    border: "none",
+    background: active ? "rgba(75, 107, 251, 0.16)" : "var(--bg-input)",
     color: active ? "var(--brand-blue)" : "var(--text-primary)",
     fontSize: "12.5px",
     fontWeight: 600,
@@ -156,8 +169,8 @@ export function SettingsModal({
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`ku-nav-pill ${tab === item.id ? "active" : ""}`}
-              style={{ width: "100%", justifyContent: "flex-start", marginBottom: "4px" }}
+              className={`ku-nav-pill ku-settings-nav-clean ${tab === item.id ? "active" : ""}`}
+              style={{ width: "100%", justifyContent: "flex-start", marginBottom: "6px" }}
             >
               {item.icon}
               <span>{item.label}</span>
@@ -402,13 +415,18 @@ export function SettingsModal({
                   </div>
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                    <input type="text" value={firstName} onChange={(e) => setFirstName(e.target.value)} placeholder="First name" style={{ padding: "8px 10px", borderRadius: "10px", border: "1px solid var(--border-color)", background: "var(--bg-input)" }} />
-                    <input type="text" value={lastName} onChange={(e) => setLastName(e.target.value)} placeholder="Last name" style={{ padding: "8px 10px", borderRadius: "10px", border: "1px solid var(--border-color)", background: "var(--bg-input)" }} />
-                    <input type="text" value={programme} onChange={(e) => setProgramme(e.target.value)} placeholder="Major / Programme" style={{ padding: "8px 10px", borderRadius: "10px", border: "1px solid var(--border-color)", background: "var(--bg-input)" }} />
-                    <select value={yearOfStudy} onChange={(e) => setYearOfStudy(e.target.value)} style={{ padding: "8px 10px", borderRadius: "10px", border: "1px solid var(--border-color)", background: "var(--bg-input)" }}>
+                    <input type="text" value={firstName} onChange={(e) => setFirstName(e.target.value)} placeholder="First name" style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-input)" }} />
+                    <input type="text" value={lastName} onChange={(e) => setLastName(e.target.value)} placeholder="Last name" style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-input)" }} />
+                    <input type="text" value={programme} onChange={(e) => setProgramme(e.target.value)} placeholder="Major / Programme" style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-input)" }} />
+                    <select value={yearOfStudy} onChange={(e) => setYearOfStudy(e.target.value)} style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-input)" }}>
                       <option value="">Year of Study</option>
                       {[1, 2, 3, 4, 5].map((y) => <option key={y} value={y}>Year {y}</option>)}
                     </select>
+                    <select value={institutionType} onChange={(e) => setInstitutionType(e.target.value)} style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-input)" }}>
+                      <option value="UNIVERSITY">University</option>
+                      <option value="SECONDARY">Secondary School</option>
+                    </select>
+                    <input type="text" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Contact (masked in groups)" style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-input)" }} />
                   </div>
 
                   <textarea
@@ -513,19 +531,83 @@ export function SettingsModal({
 
             {tab === "account" && (
               <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-                <div style={{ padding: "16px", borderRadius: "14px", border: "1px solid var(--border-color)" }}>
-                  <h4 style={{ margin: "0 0 6px", fontSize: "14px" }}>Session Management</h4>
-                  <p style={{ margin: "0 0 12px", fontSize: "12.5px", color: "var(--text-muted)" }}>End your current session on this device.</p>
+                <div className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+                  <h4 style={{ margin: "0 0 6px", fontSize: "14px" }}>Change Username</h4>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <input
+                      type="text"
+                      value={newUsername}
+                      onChange={(e) => setNewUsername(e.target.value)}
+                      placeholder="New username"
+                      style={{ flex: 1, padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-surface)" }}
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setUsernameStatus("");
+                        try {
+                          const updated = await api.changeUsername(newUsername.trim());
+                          onProfileRefreshed?.(updated);
+                          setUsernameStatus("Username updated.");
+                        } catch (err) {
+                          setUsernameStatus(err.message || "Update failed.");
+                        }
+                      }}
+                      className="ku-btn-primary"
+                      style={{ padding: "8px 14px", fontSize: "12.5px" }}
+                    >
+                      Save
+                    </button>
+                  </div>
+                  {usernameStatus && <span style={{ fontSize: "12px", color: "var(--brand-blue)" }}>{usernameStatus}</span>}
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setPwdStatus("");
+                    try {
+                      await api.changePassword(currPwd, nextPwd, confirmNextPwd);
+                      setCurrPwd("");
+                      setNextPwd("");
+                      setConfirmNextPwd("");
+                      setPwdStatus("Password updated.");
+                    } catch (err) {
+                      setPwdStatus(err.message || "Could not update password.");
+                    }
+                  }}
+                  className="ku-borderless-row"
+                  style={{ flexDirection: "column", alignItems: "stretch" }}
+                >
+                  <h4 style={{ margin: "0 0 6px", fontSize: "14px" }}>Change Password</h4>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px" }}>
+                    <input type="password" required value={currPwd} onChange={(e) => setCurrPwd(e.target.value)} placeholder="Current" style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-surface)" }} />
+                    <input type="password" required value={nextPwd} onChange={(e) => setNextPwd(e.target.value)} placeholder="New" style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-surface)" }} />
+                    <input type="password" required value={confirmNextPwd} onChange={(e) => setConfirmNextPwd(e.target.value)} placeholder="Confirm" style={{ padding: "8px 10px", borderRadius: "10px", border: "none", background: "var(--bg-surface)" }} />
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: "12px", color: "var(--brand-blue)" }}>{pwdStatus}</span>
+                    <button type="submit" className="ku-btn-primary" style={{ padding: "8px 14px", fontSize: "12.5px" }}>
+                      Update Password
+                    </button>
+                  </div>
+                </form>
+
+                <div className="ku-borderless-row">
+                  <div>
+                    <h4 style={{ margin: "0 0 4px", fontSize: "14px" }}>Session Management</h4>
+                    <p style={{ margin: 0, fontSize: "12px", color: "var(--text-muted)" }}>Asks for confirmation before ending your session.</p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setConfirmLogoutOpen(true)}
-                    style={{ display: "inline-flex", alignItems: "center", gap: "6px", padding: "9px 16px", borderRadius: "10px", border: "none", background: "#0f172a", color: "#fff", fontSize: "12.5px", fontWeight: 600 }}
+                    className="ku-logout-btn-clean"
                   >
                     <LogOut size={14} /> Log Out
                   </button>
                 </div>
 
-                <div style={{ padding: "16px", borderRadius: "14px", border: "1px solid #fecaca", background: "var(--danger-bg)" }}>
+                <div style={{ padding: "16px", borderRadius: "14px", border: "none", background: "var(--danger-bg)" }}>
                   <h4 style={{ margin: "0 0 6px", fontSize: "14px", color: "var(--danger)" }}>Danger Zone: Delete Account</h4>
                   <p style={{ margin: "0 0 12px", fontSize: "12.5px", color: "var(--danger)" }}>
                     Permanently erase your profile data, uploaded images, and chat history.

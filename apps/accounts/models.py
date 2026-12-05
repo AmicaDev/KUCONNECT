@@ -58,8 +58,25 @@ class User(AbstractUser):
         return self.username
 
 
+def mask_phone(phone: str) -> str:
+    """Mask phone digits for group chats so peers cannot harvest raw numbers."""
+    raw = (phone or "").strip()
+    if not raw:
+        return ""
+    if len(raw) <= 4:
+        return "*" * len(raw)
+    prefix = raw[:4] if raw.startswith("+") else raw[:2]
+    suffix = raw[-2:]
+    return f"{prefix} *** *** {suffix}"
+
+
 class StudentProfile(models.Model):
     """Academic details. Values are self-declared until linked to a KU student system."""
+
+    INSTITUTION_CHOICES = [
+        ("UNIVERSITY", "University"),
+        ("SECONDARY", "Secondary School"),
+    ]
 
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="student_profile"
@@ -74,6 +91,12 @@ class StudentProfile(models.Model):
             ("OTHERS", "Others"),
         ],
         default="STUDENT",
+    )
+    institution_type = models.CharField(
+        max_length=20,
+        choices=INSTITUTION_CHOICES,
+        default="UNIVERSITY",
+        db_index=True,
     )
     education_level = models.CharField(max_length=60, blank=True)
     university = models.CharField(max_length=150, blank=True)
@@ -93,6 +116,7 @@ class StudentProfile(models.Model):
     avatar_color = models.CharField(max_length=20, default="#12306b")
     avatar = models.ImageField(upload_to="avatars/%Y/%m/", null=True, blank=True)
     chat_background = models.ImageField(upload_to="chat_backgrounds/%Y/%m/", null=True, blank=True)
+    muted_until = models.DateTimeField(null=True, blank=True)
     availability_status = models.CharField(
         max_length=20,
         choices=[

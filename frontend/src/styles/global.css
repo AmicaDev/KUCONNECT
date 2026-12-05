@@ -1,14 +1,14 @@
 :root {
-  --bg-page: #f4f5f7;
+  --bg-page: #f5f5f5;
   --bg-surface: #ffffff;
-  --bg-surface-alt: #f6f7f9;
-  --bg-rail: #eaedf2;
-  --bg-chat: #eef0f4;
-  --bg-input: #f4f5f7;
+  --bg-surface-alt: #f5f5f5;
+  --bg-rail: #efefef;
+  --bg-chat: #f5f5f5;
+  --bg-input: #f0f0f0;
   --text-primary: #0f172a;
   --text-secondary: #475569;
   --text-muted: #64748b;
-  --border-color: #e2e8f0;
+  --border-color: #e4e4e7;
   --brand-blue: #4b6bfb;
   --brand-blue-hover: #3b5bdb;
   --brand-emerald: #10b981;
@@ -24,18 +24,19 @@
   --radius-xl: 20px;
 }
 
-html.dark {
-  --bg-page: #0f1115;
-  --bg-surface: #181b20;
-  --bg-surface-alt: #14171d;
-  --bg-rail: #12151b;
-  --bg-chat: #111318;
-  --bg-input: #22262e;
-  --text-primary: #f1f5f9;
+html.dark,
+[data-theme="dark"] {
+  --bg-page: #000000;
+  --bg-surface: #0a0a0a;
+  --bg-surface-alt: #121212;
+  --bg-rail: #000000;
+  --bg-chat: #000000;
+  --bg-input: #161616;
+  --text-primary: #f8fafc;
   --text-secondary: #cbd5e1;
   --text-muted: #94a3b8;
-  --border-color: #272c36;
-  --danger-bg: rgba(127, 29, 29, 0.25);
+  --border-color: #222222;
+  --danger-bg: rgba(127, 29, 29, 0.28);
 }
 
 *,
@@ -314,4 +315,53 @@ a {
     padding: 6px 9px;
     font-size: 12px;
   }
+}
+
+/* Borderless clean cards & logout/settings action styling */
+.ku-borderless-card {
+  border: none !important;
+  background: var(--bg-surface);
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 2px 14px rgba(15, 23, 42, 0.05);
+}
+
+.ku-borderless-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: none;
+  background: var(--bg-input);
+}
+
+.ku-logout-btn-clean {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: none;
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+  font-weight: 700;
+  font-size: 13.5px;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.ku-logout-btn-clean:hover {
+  background: rgba(220, 38, 38, 0.2);
+}
+
+.ku-settings-nav-clean {
+  border: none !important;
+  background: var(--bg-input) !important;
+}
+
+.ku-settings-nav-clean.active {
+  background: rgba(75, 107, 251, 0.16) !important;
+  color: var(--brand-blue) !important;
 }

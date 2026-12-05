@@ -6,6 +6,7 @@ import {
   CheckCheck,
   Copy,
   FileText,
+  Flag,
   Image as ImageIcon,
   LogOut,
   Mic,
@@ -23,6 +24,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { api } from "../api";
 import { speakText, startDictation, stopSpeaking } from "../utils/audio";
 import { copyToClipboard, getChatTypographyStyle } from "../utils/chatAppearance";
 import { Avatar } from "./Avatar";
@@ -61,6 +63,7 @@ export function ChatWorkspace({
   const [showPollModal, setShowPollModal] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState(null);
+  const [reportedMsgIds, setReportedMsgIds] = useState({});
   const lastTypingPingRef = useRef(0);
   const [lightboxUrl, setLightboxUrl] = useState(null);
 
@@ -426,6 +429,13 @@ export function ChatWorkspace({
         </div>
       ) : (
         <div className="msg-chat-messages">
+          {(thread.is_locked || thread.is_readonly_announcements) && (
+            <div style={{ padding: "8px 12px", borderRadius: "10px", background: "rgba(245, 158, 11, 0.14)", color: "#b45309", fontSize: "12px", fontWeight: 700, textAlign: "center" }}>
+              {thread.is_locked
+                ? "This thread is currently locked by a Moderator."
+                : "Official Class Announcements Channel (read-only for students)."}
+            </div>
+          )}
           {messages.length === 0 ? (
             <div style={{ textAlign: "center", padding: "40px", fontSize: "13.5px", color: "var(--text-muted)" }}>
               No messages in this thread yet. Say hello!
@@ -599,6 +609,21 @@ export function ChatWorkspace({
                       >
                         <Star size={13} fill={m.is_starred ? "currentColor" : "none"} />
                       </button>
+
+                      {!isMe && (
+                        <button
+                          type="button"
+                          disabled={reportedMsgIds[m.id]}
+                          onClick={async () => {
+                            await api.reportMessage(m.id, "INAPPROPRIATE", "Reported in Messenger").catch(() => {});
+                            setReportedMsgIds((prev) => ({ ...prev, [m.id]: true }));
+                          }}
+                          style={{ background: "transparent", border: "none", padding: 0, color: reportedMsgIds[m.id] ? "#dc2626" : "var(--text-muted)", fontSize: "10.5px", display: "inline-flex", alignItems: "center", gap: "3px" }}
+                          title="Report message to Moderators"
+                        >
+                          <Flag size={11} /> {reportedMsgIds[m.id] ? "Reported" : "Report"}
+                        </button>
+                      )}
 
                       {isMe && currentUser?.read_receipts_enabled && (
                         <span>{m.is_read ? <CheckCheck size={13} color="#4b6bfb" /> : <Check size={13} />}</span>

@@ -699,3 +699,313 @@ class MessengerFullIntegrationTest(TestCase):
         bg_del = self.client.delete("/api/v1/auth/chat-background/")
         self.assertEqual(bg_del.status_code, 200)
         self.assertEqual(bg_del.json()["data"]["chat_background_url"], "")
+
+    def test_role_workspaces_ai_fix_proctoring_and_home_slides(self):
+        from apps.accounts.models import StudentProfile
+        from apps.conversations.models import ChatMessage
+        from apps.quizzes.models import Department
+
+        # Create role users
+        k_admin = User.objects.create_user(
+            username="kadmin1", email="kadmin1@ku.ac.ug", password="Pass1234!", role="KNOWLEDGE_ADMIN", email_verified=True
+        )
+        lecturer = User.objects.create_user(
+            username="lec1", email="lec1@ku.ac.ug", password="Pass1234!", role="LECTURER", email_verified=True
+        )
+        teacher = User.objects.create_user(
+            username="teacher1", email="teacher1@ku.ac.ug", password="Pass1234!", role="TEACHER", email_verified=True
+        )
+        moderator = User.objects.create_user(
+            username="mod1", email="mod1@ku.ac.ug", password="Pass1234!", role="MODERATOR", email_verified=True
+        )
+        superadmin = User.objects.create_user(
+            username="super1", email="super1@ku.ac.ug", password="Pass1234!", role="SUPERADMIN", is_staff=True, is_superuser=True, email_verified=True
+        )
+        student = self.alice
+        StudentProfile.objects.update_or_create(
+            user=student,
+            defaults={"phone": "+256772123456", "institution_type": "UNIVERSITY", "onboarding_completed": True},
+        )
+        dept, _ = Department.objects.get_or_create(name="Computing & IT", university="Kampala University")
+
+        # 1. Knowledge Admin: upload RAG doc, archive/restore, generate Q bank & review, @AI config & telemetry
+        self.client.force_authenticate(user=k_admin)
+        rag_up = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "KU Exam Policy 2026",
+                "extracted_text": "Kampala University exams start at 9am. Students must carry valid KU student IDs.",
+                "institution_type": "UNIVERSITY",
+            },
+            format="json",
+        )
+        self.assertEqual(rag_up.status_code, 201)
+        doc_id = rag_up.json()["data"]["id"]
+
+        rag_arch = self.client.delete(f"/api/v1/knowledge/rag-documents/{doc_id}/")
+        self.assertEqual(rag_arch.status_code, 200)
+        self.assertTrue(rag_arch.json()["data"]["is_archived"])
+
+        rag_unarch = self.client.patch(f"/api/v1/knowledge/rag-documents/{doc_id}/", {"action": "reindex"}, format="json")
+        self.assertEqual(rag_unarch.status_code, 200)
+        self.assertFalse(rag_unarch.json()["data"]["is_archived"])
+
+        qbank_res = self.client.post(f"/api/v1/knowledge/rag-documents/{doc_id}/generate-quiz-bank/", {}, format="json")
+        self.assertEqual(qbank_res.status_code, 201)
+        qbank_id = qbank_res.json()["data"]["quiz_id"]
+
+        bank_list = self.client.get("/api/v1/quizzes/knowledge/review-bank/")
+        self.assertEqual(bank_list.status_code, 200)
+        self.assertTrue(any(q["id"] == qbank_id for q in bank_list.json()["data"]))
+
+        bank_app = self.client.patch(
+            f"/api/v1/quizzes/knowledge/review-bank/{qbank_id}/", {"review_status": "APPROVED"}, format="json"
+        )
+        self.assertEqual(bank_app.status_code, 200)
+        self.assertEqual(bank_app.json()["data"]["review_status"], "APPROVED")
+
+        ai_cfg = self.client.patch(
+            "/api/v1/chatbot/knowledge/ai-config/",
+            {
+                "citation_strictness": "STRICT",
+                "group_ai_enabled": True,
+                "group_ai_auto_reply_rules": [{"keyword": "exam", "reply": "Check KU Exam Policy 2026."}],
+            },
+            format="json",
+        )
+        self.assertEqual(ai_cfg.status_code, 200)
+        self.assertEqual(ai_cfg.json()["data"]["citation_strictness"], "STRICT")
+
+        telem = self.client.get("/api/v1/chatbot/knowledge/telemetry/")
+        self.assertEqual(telem.status_code, 200)
+        self.assertIn("rag_sync", telem.json()["data"])
+
+        # 2. Staff (Lecturer & Teacher): Secondary vs University filtering, assigned course isolation,
+        # lecture notes, scheduled quiz (withheld results), read-only class channel, Chatbot + Messenger access
+        self.client.force_authenticate(user=lecturer)
+        lec_course = self.client.post(
+            "/api/v1/quizzes/staff/courses/",
+            {"department_id": dept.id, "code": "CSC310", "name": "Distributed Systems", "institution_type": "UNIVERSITY"},
+            format="json",
+        )
+        self.assertEqual(lec_course.status_code, 201)
+        lec_cid = lec_course.json()["data"]["id"]
+
+        # Lecturer retains full access to Chatbot & Messenger
+        lec_chat = self.client.post("/api/v1/chat/message/", {"message": "Explain REST pagination"}, format="json")
+        self.assertIn(lec_chat.status_code, (200, 201))
+        self.assertIn("assistant_message", lec_chat.json()["data"])
+        lec_threads = self.client.get("/api/v1/messages/threads/")
+        self.assertEqual(lec_threads.status_code, 200)
+
+        self.client.force_authenticate(user=teacher)
+        sec_course = self.client.post(
+            "/api/v1/quizzes/staff/courses/",
+            {"department_id": dept.id, "code": "S5ICT", "name": "Secondary S5 ICT", "institution_type": "SECONDARY"},
+            format="json",
+        )
+        self.assertEqual(sec_course.status_code, 201)
+        sec_only = self.client.get("/api/v1/quizzes/staff/courses/?institution_type=SECONDARY")
+        self.assertEqual(sec_only.status_code, 200)
+        self.assertTrue(all(c["institution_type"] == "SECONDARY" for c in sec_only.json()["data"]))
+        # Teacher cannot access Lecturer's unassigned course roster
+        forbidden_roster = self.client.get(f"/api/v1/quizzes/staff/courses/{lec_cid}/roster/")
+        self.assertEqual(forbidden_roster.status_code, 403)
+
+        self.client.force_authenticate(user=lecturer)
+        enr = self.client.post(f"/api/v1/quizzes/staff/courses/{lec_cid}/roster/", {"username": student.username}, format="json")
+        self.assertEqual(enr.status_code, 201)
+
+        note_res = self.client.post(
+            f"/api/v1/quizzes/staff/courses/{lec_cid}/notes/",
+            {"title": "Week 1 Consensus Notes", "content": "Raft consensus elects a single leader."},
+            format="json",
+        )
+        self.assertEqual(note_res.status_code, 201)
+
+        staff_quiz = self.client.post(
+            "/api/v1/quizzes/staff/quizzes/",
+            {
+                "course_id": lec_cid,
+                "title": "CSC310 Midterm Quiz",
+                "results_released": False,
+                "questions": [
+                    {
+                        "question_text": "What does CAP stand for?",
+                        "options": ["Consistency Availability Partition tolerance", "Cache API Port", "None", "CPU Access Path"],
+                        "correct_index": 0,
+                        "explanation": "Brewer's CAP theorem.",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(staff_quiz.status_code, 201)
+        sq_id = staff_quiz.json()["data"]["id"]
+        sq_qid = staff_quiz.json()["data"]["questions"][0]["id"]
+
+        chan_res = self.client.post(
+            "/api/v1/messages/staff/class-channels/",
+            {"title": "CSC310 Announcements", "course_id": lec_cid, "is_readonly_announcements": True},
+            format="json",
+        )
+        self.assertEqual(chan_res.status_code, 201)
+        chan_id = chan_res.json()["data"]["thread"]["id"]
+
+        # Lecturer can post in read-only class channel; enrolled student gets 403
+        lec_post = self.client.post(f"/api/v1/messages/threads/{chan_id}/send/", {"body": "Midterm next Friday"}, format="json")
+        self.assertEqual(lec_post.status_code, 201)
+        self.client.force_authenticate(user=student)
+        stu_post = self.client.post(f"/api/v1/messages/threads/{chan_id}/send/", {"body": "Can I reply here?"}, format="json")
+        self.assertEqual(stu_post.status_code, 403)
+
+        # Group contact privacy: student phone is masked in group thread participants_list
+        grp = self.client.post("/api/v1/messages/threads/create-group/", {"title": "Masked Phone Study Group"}, format="json")
+        self.assertEqual(grp.status_code, 201)
+        parts = grp.json()["data"]["participants_list"]
+        me_part = [p for p in parts if p["username"] == student.username][0]
+        self.assertIn("*", me_part["contact_masked"])
+        self.assertNotIn("+256772123456", str(parts))
+
+        # 3. Student proctoring alert + AI flag + message report -> Moderator desk -> SuperAdmin escalations
+        sub = self.client.post(
+            f"/api/v1/quizzes/{sq_id}/submit/",
+            {"answers": {str(sq_qid): 1}, "tab_switches": 3, "duration_seconds": 8},
+            format="json",
+        )
+        self.assertEqual(sub.status_code, 201)
+        sub_data = sub.json()["data"]
+        self.assertTrue(sub_data["results_pending"])
+        self.assertEqual(sub_data["attempt"]["proctor_status"], "ALERT")
+        attempt_id = sub_data["attempt"]["id"]
+
+        # Lecturer releases results & views anonymized struggles (no PII)
+        self.client.force_authenticate(user=lecturer)
+        rel = self.client.patch(f"/api/v1/quizzes/staff/quizzes/{sq_id}/", {"results_released": True}, format="json")
+        self.assertEqual(rel.status_code, 200)
+        struggles = self.client.get(f"/api/v1/quizzes/staff/courses/{lec_cid}/struggles/")
+        self.assertEqual(struggles.status_code, 200)
+        self.assertNotIn(student.username, str(struggles.json()["data"]))
+
+        # Student flags an AI response & reports Lecturer's announcement message (test path)
+        self.client.force_authenticate(user=student)
+        st_chat = self.client.post("/api/v1/chat/message/", {"message": "What is binary search?"}, format="json")
+        self.assertIn(st_chat.status_code, (200, 201))
+        ai_pub_id = st_chat.json()["data"]["assistant_message"]["public_id"]
+
+        flag_res = self.client.post(
+            "/api/v1/chatbot/flags/",
+            {"message_public_id": ai_pub_id, "category": "HALLUCINATION", "details": "Needs citation"},
+            format="json",
+        )
+        self.assertEqual(flag_res.status_code, 201)
+        flag_id = flag_res.json()["data"]["id"]
+
+        chan_msgs = self.client.get(f"/api/v1/messages/threads/{chan_id}/").json()["data"]
+        target_msg_id = chan_msgs[0]["id"]
+        rep_res = self.client.post(
+            f"/api/v1/messages/messages/{target_msg_id}/report/",
+            {"reason": "SPAM", "details": "Duplicate notice"},
+            format="json",
+        )
+        self.assertEqual(rep_res.status_code, 201)
+        rep_id = rep_res.json()["data"]["id"]
+
+        # Moderator reviews all queues, escalates, locks thread, mutes student, checks audit logs
+        self.client.force_authenticate(user=moderator)
+        self.assertEqual(self.client.get("/api/v1/chatbot/moderation/flags/").status_code, 200)
+        esc_flag = self.client.patch(
+            f"/api/v1/chatbot/moderation/flags/{flag_id}/",
+            {"status": "ESCALATED", "moderator_notes": "Verify citation policy"},
+            format="json",
+        )
+        self.assertEqual(esc_flag.status_code, 200)
+
+        self.assertEqual(self.client.get("/api/v1/quizzes/moderation/proctoring/").status_code, 200)
+        esc_proc = self.client.patch(
+            f"/api/v1/quizzes/moderation/proctoring/{attempt_id}/",
+            {"proctor_status": "ESCALATED", "proctor_notes": "3 tab switches"},
+            format="json",
+        )
+        self.assertEqual(esc_proc.status_code, 200)
+
+        esc_rep = self.client.patch(
+            f"/api/v1/messages/moderation/reports/{rep_id}/",
+            {"status": "ESCALATED", "moderator_notes": "Escalating"},
+            format="json",
+        )
+        self.assertEqual(esc_rep.status_code, 200)
+
+        lock_res = self.client.post(f"/api/v1/messages/moderation/threads/{chan_id}/action/", {"action": "lock"}, format="json")
+        self.assertEqual(lock_res.status_code, 200)
+        self.assertTrue(lock_res.json()["data"]["is_locked"])
+
+        mute_res = self.client.post(
+            f"/api/v1/auth/moderation/users/{student.id}/action/",
+            {"action": "mute", "hours": 12, "reason": "Test mute"},
+            format="json",
+        )
+        self.assertEqual(mute_res.status_code, 200)
+
+        self.client.force_authenticate(user=student)
+        blocked_send = self.client.post(f"/api/v1/messages/threads/{grp.json()['data']['id']}/send/", {"body": "Muted"}, format="json")
+        self.assertEqual(blocked_send.status_code, 403)
+
+        self.client.force_authenticate(user=moderator)
+        audit_res = self.client.get("/api/v1/auth/moderation/audit-logs/")
+        self.assertEqual(audit_res.status_code, 200)
+
+        # 4. Super Admin: create user, 6-slide Home Page slideshow (7th blocked), retention policy, resolve escalations
+        self.client.force_authenticate(user=superadmin)
+        new_u = self.client.post(
+            "/api/v1/auth/users/create/",
+            {
+                "username": "created.sec",
+                "email": "created@school.ug",
+                "password": "StrongPassword123!",
+                "first_name": "Created",
+                "last_name": "Teacher",
+                "role": "TEACHER",
+                "institution_type": "SECONDARY",
+            },
+            format="json",
+        )
+        self.assertEqual(new_u.status_code, 201)
+
+        for idx in range(1, 7):
+            sl = self.client.post(
+                "/api/v1/site-appearance/slides/",
+                {"image_url": f"https://example.com/ku-slide-{idx}.jpg", "title": f"KU Slide {idx}", "order": idx},
+                format="json",
+            )
+            self.assertEqual(sl.status_code, 201)
+        sl7 = self.client.post(
+            "/api/v1/site-appearance/slides/",
+            {"image_url": "https://example.com/ku-slide-7.jpg", "title": "Overflow"},
+            format="json",
+        )
+        self.assertEqual(sl7.status_code, 400)
+
+        tog = self.client.patch(
+            "/api/v1/site-appearance/", {"hero_slideshow_enabled": True, "hero_slide_interval_ms": 4000}, format="json"
+        )
+        self.assertEqual(tog.status_code, 200)
+
+        pub_sa = APIClient().get("/api/v1/site-appearance/")
+        self.assertEqual(pub_sa.status_code, 200)
+        self.assertTrue(pub_sa.json()["data"]["hero_slideshow_enabled"])
+        self.assertEqual(len(pub_sa.json()["data"]["slides"]), 6)
+
+        ret = self.client.patch("/api/v1/admin/retention-policy/", {"message_retention_days": 180}, format="json")
+        self.assertEqual(ret.status_code, 200)
+        self.assertEqual(ret.json()["data"]["message_retention_days"], 180)
+
+        esc_list = self.client.get("/api/v1/admin/escalations/")
+        self.assertEqual(esc_list.status_code, 200)
+        self.assertEqual(len(esc_list.json()["data"]["ai_flags"]), 1)
+        res_esc = self.client.patch(
+            "/api/v1/admin/escalations/", {"kind": "ai_flag", "id": flag_id, "resolution": "CONFIRMED"}, format="json"
+        )
+        self.assertEqual(res_esc.status_code, 200)
+        self.assertTrue(ChatMessage.objects.filter(public_id=ai_pub_id).exists())
+

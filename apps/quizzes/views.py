@@ -6,12 +6,12 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts import audit
-from apps.accounts.permissions import IsAdminRole
+from apps.accounts import audit, roles
+from apps.accounts.permissions import IsAdminRole, IsKnowledgeManager, IsModeratorRole, IsTeachingStaff
 from apps.core.responses import ok
 
 from .ai_generator import build_failure_explanation, generate_daily_quiz_for_unit, generate_daily_quizzes_all
-from .models import Course, CourseUnit, Department, Quiz, QuizAttempt, QuizQuestion
+from .models import Course, CourseEnrollment, CourseUnit, Department, Quiz, QuizAttempt, QuizQuestion
 from .serializers import (
     CourseSerializer,
     CourseUnitSerializer,
@@ -28,10 +28,13 @@ class QuizListView(generics.ListAPIView):
 
     def get_queryset(self):
         qs = (
-            Quiz.objects.filter(is_active=True)
+            Quiz.objects.filter(is_active=True, review_status="APPROVED")
             .select_related("course", "course_unit")
             .prefetch_related("questions")
         )
+        inst_type = (self.request.query_params.get("institution_type") or "").strip().upper()
+        if inst_type in ("UNIVERSITY", "SECONDARY"):
+            qs = qs.filter(course__institution_type=inst_type)
         campus = (self.request.query_params.get("campus") or "").strip()
         if campus and campus.lower() != "all":
             qs = qs.filter(campus__in=[campus, "Kampala University"])
@@ -114,6 +117,24 @@ class QuizSubmitView(APIView):
             )
         )
 
+        try:
+            tab_switches = max(0, int(request.data.get("tab_switches") or 0))
+        except (TypeError, ValueError):
+            tab_switches = 0
+        try:
+            duration_seconds = max(0, int(request.data.get("duration_seconds") or 0))
+        except (TypeError, ValueError):
+            duration_seconds = 0
+
+        proctor_status = "CLEAN"
+        proctor_notes = ""
+        if tab_switches >= 2:
+            proctor_status = "ALERT"
+            proctor_notes = f"Recorded {tab_switches} tab/window switches during quiz."
+        elif 0 < duration_seconds < max(3, len(questions) * 2):
+            proctor_status = "ALERT"
+            proctor_notes = f"Rapid submission in {duration_seconds}s for {len(questions)} questions."
+
         attempt = QuizAttempt.objects.create(
             user=request.user,
             quiz=quiz,
@@ -121,10 +142,30 @@ class QuizSubmitView(APIView):
             score=score,
             total=len(questions),
             answers=submitted,
+            tab_switches=tab_switches,
+            duration_seconds=duration_seconds,
+            proctor_status=proctor_status,
+            proctor_notes=proctor_notes,
         )
+        if not quiz.results_released:
+            return ok(
+                {
+                    "attempt": QuizAttemptSerializer(attempt).data,
+                    "results_pending": True,
+                    "score": None,
+                    "total": len(questions),
+                    "percentage": None,
+                    "passed": None,
+                    "ai_feedback": "Your submission has been recorded. Your lecturer/teacher will release detailed scores and explanations shortly.",
+                    "breakdown": [],
+                },
+                "Quiz submitted (results pending instructor release)",
+                status=201,
+            )
         return ok(
             {
                 "attempt": QuizAttemptSerializer(attempt).data,
+                "results_pending": False,
                 "score": score,
                 "total": len(questions),
                 "percentage": percentage,
@@ -285,9 +326,13 @@ class QuizCatalogView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        inst_type = (request.query_params.get("institution_type") or "").strip().upper()
         departments = Department.objects.filter(is_active=True)
         courses = Course.objects.filter(is_active=True).select_related("department").prefetch_related("units")
         units = CourseUnit.objects.filter(is_active=True).select_related("course", "course__department")
+        if inst_type in ("UNIVERSITY", "SECONDARY"):
+            courses = courses.filter(institution_type=inst_type)
+            units = units.filter(course__institution_type=inst_type)
         return ok(
             {
                 "departments": DepartmentSerializer(departments, many=True).data,
@@ -502,3 +547,290 @@ class AdminQuizActivityView(APIView):
                 "recent_attempts": QuizAttemptSerializer(all_attempts[:50], many=True).data,
             }
         )
+
+
+def _staff_courses_qs(user, inst_type=""):
+    qs = Course.objects.select_related("department").prefetch_related("units").filter(is_active=True)
+    if user.role not in roles.ADMIN_ROLES:
+        qs = qs.filter(instructors=user)
+    if inst_type in ("UNIVERSITY", "SECONDARY"):
+        qs = qs.filter(institution_type=inst_type)
+    return qs
+
+
+def _check_course_instructor(user, course):
+    if user.role in roles.ADMIN_ROLES:
+        return True
+    return course.instructors.filter(id=user.id).exists()
+
+
+class KnowledgeQuestionBankReviewView(APIView):
+    permission_classes = [IsKnowledgeManager]
+
+    def get(self, request):
+        qs = Quiz.objects.filter(is_ai_generated=True).select_related("course", "created_by").prefetch_related("questions").order_by("-created_at")[:60]
+        return ok(QuizDetailSerializer(qs, many=True).data)
+
+    def patch(self, request, pk):
+        quiz = generics.get_object_or_404(Quiz, pk=pk)
+        next_status = (request.data.get("review_status") or "APPROVED").strip().upper()
+        if next_status not in ("APPROVED", "PENDING_REVIEW", "REJECTED"):
+            return Response({"success": False, "message": "Invalid review_status."}, status=400)
+        quiz.review_status = next_status
+        quiz.is_active = next_status != "REJECTED"
+        quiz.save(update_fields=["review_status", "is_active"])
+        audit.record("knowledge.quiz_bank_reviewed", actor=request.user, obj=quiz, new={"review_status": next_status}, request=request)
+        return ok(QuizListSerializer(quiz).data, f"Question bank marked {next_status}")
+
+
+class StaffCourseManageView(APIView):
+    permission_classes = [IsTeachingStaff]
+
+    def get(self, request):
+        inst_type = (request.query_params.get("institution_type") or "").strip().upper()
+        return ok(CourseSerializer(_staff_courses_qs(request.user, inst_type), many=True).data)
+
+    def post(self, request):
+        department_id = request.data.get("department_id")
+        if department_id:
+            dept = generics.get_object_or_404(Department, pk=department_id)
+        else:
+            dept, _ = Department.objects.get_or_create(
+                name="Computer Science and Information Technology",
+                university="Kampala University",
+            )
+        code = (request.data.get("code") or "").strip().upper()[:32]
+        name = (request.data.get("name") or "").strip()[:150]
+        inst_type = (request.data.get("institution_type") or "UNIVERSITY").strip().upper()
+        if inst_type not in ("UNIVERSITY", "SECONDARY"):
+            inst_type = "UNIVERSITY"
+        level = (request.data.get("level") or ("Secondary" if inst_type == "SECONDARY" else "Undergraduate")).strip()[:60]
+        if not code or not name:
+            return Response({"success": False, "message": "Course code and name are required."}, status=400)
+        if Course.objects.filter(department=dept, code__iexact=code).exists():
+            return Response({"success": False, "message": "Course code already exists in this department."}, status=400)
+        course = Course.objects.create(
+            department=dept,
+            code=code,
+            name=name,
+            institution_type=inst_type,
+            level=level,
+            description=(request.data.get("description") or "").strip(),
+        )
+        course.instructors.add(request.user)
+        return ok(CourseSerializer(course).data, "Course created & assigned to you", status=201)
+
+
+class StaffCourseRosterView(APIView):
+    permission_classes = [IsTeachingStaff]
+
+    def get(self, request, course_id):
+        course = generics.get_object_or_404(Course, pk=course_id)
+        if not _check_course_instructor(request.user, course):
+            return Response({"success": False, "message": "Access denied: course not assigned to you."}, status=403)
+        enrolls = CourseEnrollment.objects.filter(course=course, status=CourseEnrollment.Status.ACTIVE).select_related("student", "student__student_profile")
+        return ok(
+            [
+                {
+                    "id": e.id,
+                    "student_id": e.student_id,
+                    "username": e.student.username,
+                    "display_name": e.student.display_name,
+                    "institution_type": getattr(e.student, "student_profile", None).institution_type if hasattr(e.student, "student_profile") else "UNIVERSITY",
+                    "campus": getattr(e.student, "student_profile", None).campus if hasattr(e.student, "student_profile") else "",
+                    "enrolled_at": e.enrolled_at,
+                }
+                for e in enrolls
+            ]
+        )
+
+    def post(self, request, course_id):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        course = generics.get_object_or_404(Course, pk=course_id)
+        if not _check_course_instructor(request.user, course):
+            return Response({"success": False, "message": "Access denied: course not assigned to you."}, status=403)
+        username = (request.data.get("username") or "").strip()
+        student = User.objects.filter(username__iexact=username, is_active=True).first()
+        if not student:
+            return Response({"success": False, "message": "Student username not found."}, status=404)
+        enr, _ = CourseEnrollment.objects.update_or_create(
+            course=course,
+            student=student,
+            defaults={"status": CourseEnrollment.Status.ACTIVE, "added_by": request.user},
+        )
+        return ok({"id": enr.id, "username": student.username}, f"Enrolled @{student.username} in {course.code}", status=201)
+
+    def delete(self, request, course_id):
+        course = generics.get_object_or_404(Course, pk=course_id)
+        if not _check_course_instructor(request.user, course):
+            return Response({"success": False, "message": "Access denied: course not assigned to you."}, status=403)
+        username = (request.data.get("username") or request.query_params.get("username") or "").strip()
+        CourseEnrollment.objects.filter(course=course, student__username__iexact=username).delete()
+        return ok({"ok": True}, f"Removed @{username} from {course.code}")
+
+
+class StaffCourseNotesView(APIView):
+    permission_classes = [IsTeachingStaff]
+
+    def get_parsers(self):
+        from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+        return [MultiPartParser(), FormParser(), JSONParser()]
+
+    def get(self, request, course_id):
+        from apps.knowledge_base.models import UploadedDocument
+
+        course = generics.get_object_or_404(Course, pk=course_id)
+        if not _check_course_instructor(request.user, course):
+            return Response({"success": False, "message": "Access denied: course not assigned to you."}, status=403)
+        docs = UploadedDocument.objects.filter(course=course, is_archived=False)
+        return ok([{"id": d.id, "title": d.title, "chunk_count": d.chunk_count, "excerpt": d.extracted_text[:280], "created_at": d.created_at} for d in docs])
+
+    def post(self, request, course_id):
+        from apps.knowledge_base.models import UploadedDocument
+
+        course = generics.get_object_or_404(Course, pk=course_id)
+        if not _check_course_instructor(request.user, course):
+            return Response({"success": False, "message": "Access denied: course not assigned to you."}, status=403)
+        title = (request.data.get("title") or "").strip()[:200]
+        raw_text = (request.data.get("content") or request.data.get("extracted_text") or "").strip()
+        file_obj = request.FILES.get("file")
+        if file_obj and not raw_text:
+            raw_text = file_obj.read().decode("utf-8", errors="ignore").strip()
+            file_obj.seek(0)
+            if not title:
+                title = file_obj.name[:200]
+        if not title or not (raw_text or file_obj):
+            return Response({"success": False, "message": "Note title and content/file are required."}, status=400)
+        doc = UploadedDocument.objects.create(
+            title=title,
+            file=file_obj,
+            extracted_text=raw_text,
+            chunk_count=max(1, (len(raw_text) // 450) + 1) if raw_text else 1,
+            file_size_bytes=file_obj.size if file_obj else len(raw_text.encode("utf-8")),
+            content_type=getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain",
+            status=UploadedDocument.DocStatus.PROCESSED,
+            institution_type=course.institution_type,
+            course=course,
+            uploaded_by=request.user,
+        )
+        return ok({"id": doc.id, "title": doc.title, "course_code": course.code}, "Lecture notes uploaded", status=201)
+
+
+class StaffCourseStrugglesView(APIView):
+    permission_classes = [IsTeachingStaff]
+
+    def get(self, request, course_id):
+        course = generics.get_object_or_404(Course, pk=course_id)
+        if not _check_course_instructor(request.user, course):
+            return Response({"success": False, "message": "Access denied: course not assigned to you."}, status=403)
+        attempts = QuizAttempt.objects.filter(quiz__course=course).select_related("quiz").prefetch_related("quiz__questions")
+        stats = {}
+        for att in attempts[:200]:
+            ans = att.answers or {}
+            for q in att.quiz.questions.all():
+                entry = stats.setdefault(q.id, {"question_id": q.id, "quiz_title": att.quiz.title, "question_text": q.question_text, "attempts": 0, "missed": 0})
+                chosen = ans.get(str(q.id))
+                if chosen is None:
+                    chosen = ans.get(q.id)
+                entry["attempts"] += 1
+                if chosen != q.correct_index:
+                    entry["missed"] += 1
+        rows = []
+        for entry in stats.values():
+            total = entry["attempts"] or 1
+            rows.append({**entry, "miss_rate_pct": round((entry["missed"] / total) * 100)})
+        rows.sort(key=lambda r: (-r["miss_rate_pct"], -r["missed"]))
+        return ok({"course_code": course.code, "anonymized_topics": rows[:20]})
+
+
+class StaffQuizManageView(APIView):
+    permission_classes = [IsTeachingStaff]
+
+    def get(self, request):
+        inst_type = (request.query_params.get("institution_type") or "").strip().upper()
+        qs = Quiz.objects.select_related("course").prefetch_related("questions")
+        if request.user.role not in roles.ADMIN_ROLES:
+            qs = qs.filter(course__instructors=request.user) | Quiz.objects.filter(created_by=request.user)
+            qs = qs.distinct()
+        if inst_type in ("UNIVERSITY", "SECONDARY"):
+            qs = qs.filter(course__institution_type=inst_type)
+        return ok(QuizDetailSerializer(qs, many=True).data)
+
+    def post(self, request):
+        course_id = request.data.get("course_id")
+        course = generics.get_object_or_404(Course, pk=course_id)
+        if not _check_course_instructor(request.user, course):
+            return Response({"success": False, "message": "You can only create quizzes for your assigned courses."}, status=403)
+        title = (request.data.get("title") or "").strip()[:180]
+        questions_data = request.data.get("questions") or []
+        if not title or not questions_data:
+            return Response({"success": False, "message": "Quiz title and questions are required."}, status=400)
+        with transaction.atomic():
+            quiz = Quiz.objects.create(
+                title=title,
+                course_code=course.code,
+                department=course.department.name[:120],
+                course=course,
+                campus=(request.data.get("campus") or "Kampala University")[:60],
+                difficulty=(request.data.get("difficulty") or "INTERMEDIATE").upper(),
+                description=(request.data.get("description") or "").strip(),
+                scheduled_at=request.data.get("scheduled_at") or None,
+                closes_at=request.data.get("closes_at") or None,
+                results_released=bool(request.data.get("results_released", True)),
+                created_by=request.user,
+                is_active=True,
+            )
+            for idx, q in enumerate(questions_data, start=1):
+                q_text = (q.get("question_text") or "").strip()
+                options = [str(o).strip() for o in (q.get("options") or []) if str(o).strip()]
+                if not q_text or len(options) < 2:
+                    continue
+                correct_idx = max(0, min(len(options) - 1, int(q.get("correct_index") or 0)))
+                QuizQuestion.objects.create(
+                    quiz=quiz,
+                    order=idx,
+                    question_text=q_text,
+                    options=options,
+                    correct_index=correct_idx,
+                    explanation=(q.get("explanation") or "").strip(),
+                )
+        return ok(QuizDetailSerializer(quiz).data, "Course quiz created", status=201)
+
+    def patch(self, request, pk):
+        quiz = generics.get_object_or_404(Quiz, pk=pk)
+        if request.user.role not in roles.ADMIN_ROLES:
+            owns_course = quiz.course and quiz.course.instructors.filter(id=request.user.id).exists()
+            if quiz.created_by_id != request.user.id and not owns_course:
+                return Response({"success": False, "message": "Access denied."}, status=403)
+        for field in ("title", "description", "is_active", "results_released", "scheduled_at", "closes_at"):
+            if field in request.data:
+                setattr(quiz, field, request.data[field])
+        quiz.save()
+        return ok(QuizListSerializer(quiz).data, "Course quiz updated")
+
+
+class ModeratorProctoringView(APIView):
+    permission_classes = [IsModeratorRole]
+
+    def get(self, request):
+        status_filter = (request.query_params.get("status") or "").strip().upper()
+        qs = QuizAttempt.objects.select_related("user", "quiz", "reviewed_by").order_by("-completed_at")
+        if status_filter:
+            qs = qs.filter(proctor_status=status_filter)
+        else:
+            qs = qs.exclude(proctor_status="CLEAN") | QuizAttempt.objects.filter(tab_switches__gte=1)
+        return ok(QuizAttemptSerializer(qs.distinct()[:60], many=True).data)
+
+    def patch(self, request, pk):
+        attempt = generics.get_object_or_404(QuizAttempt, pk=pk)
+        next_status = (request.data.get("proctor_status") or "FLAGGED").strip().upper()
+        if next_status not in ("CLEAN", "ALERT", "FLAGGED", "CLEARED", "ESCALATED"):
+            return Response({"success": False, "message": "Invalid proctor status."}, status=400)
+        attempt.proctor_status = next_status
+        attempt.proctor_notes = (request.data.get("proctor_notes") or attempt.proctor_notes).strip()[:1000]
+        attempt.reviewed_by = request.user
+        attempt.save(update_fields=["proctor_status", "proctor_notes", "reviewed_by"])
+        audit.record("moderator.proctoring_reviewed", actor=request.user, obj=attempt, new={"proctor_status": next_status}, request=request)
+        return ok(QuizAttemptSerializer(attempt).data, f"Attempt marked {next_status}")

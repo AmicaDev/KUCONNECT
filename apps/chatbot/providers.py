@@ -129,6 +129,7 @@ class OpenAIProvider(HTTPProvider):
 
 class GeminiProvider(HTTPProvider):
     name = "gemini"
+    FALLBACK_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite")
 
     def generate_response(self, messages, context) -> ProviderResponse:
         self._check_config()
@@ -139,9 +140,32 @@ class GeminiProvider(HTTPProvider):
             "generationConfig": {"temperature": context.get("temperature", 0.2),
                                  "maxOutputTokens": context.get("max_tokens", 600)},
         }
+        candidates_models = [self.model]
+        for fb in self.FALLBACK_MODELS:
+            if fb not in candidates_models:
+                candidates_models.append(fb)
+
+        data = None
+        used_model = self.model
+        last_err = None
         started = time.monotonic()
-        data = self._post(f"{self.base_url}/models/{self.model}:generateContent",
-                          {"x-goog-api-key": self.api_key}, body)
+        for model_name in candidates_models:
+            try:
+                data = self._post(
+                    f"{self.base_url}/models/{model_name}:generateContent",
+                    {"x-goog-api-key": self.api_key},
+                    body,
+                )
+                used_model = model_name
+                break
+            except ProviderError as exc:
+                last_err = exc
+                if exc.kind in ("bad_request", "server", "rate_limit"):
+                    continue
+                raise
+        if data is None:
+            raise last_err or ProviderError("bad_response", "no model succeeded")
+
         try:
             parts = data["candidates"][0]["content"]["parts"]
             text = "".join(p.get("text", "") for p in parts)
@@ -150,7 +174,7 @@ class GeminiProvider(HTTPProvider):
         if not text.strip():
             raise ProviderError("bad_response", "empty answer")
         usage = data.get("usageMetadata") or {}
-        return ProviderResponse(text.strip(), self.model, usage.get("promptTokenCount"),
+        return ProviderResponse(text.strip(), used_model, usage.get("promptTokenCount"),
                                 usage.get("candidatesTokenCount"), int((time.monotonic() - started) * 1000))
 
 

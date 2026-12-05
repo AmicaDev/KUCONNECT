@@ -29,11 +29,21 @@ export function ProfilePage({
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [programme, setProgramme] = useState("");
+  const [institutionType, setInstitutionType] = useState("UNIVERSITY");
+  const [phone, setPhone] = useState("");
   const [campus, setCampus] = useState("Ggaba");
   const [yearOfStudy, setYearOfStudy] = useState("");
   const [bio, setBio] = useState("");
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+
+  const [newUsername, setNewUsername] = useState("");
+  const [usernameMsg, setUsernameMsg] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [passwordMsg, setPasswordMsg] = useState("");
+  const [passwordErr, setPasswordErr] = useState("");
 
   const [voices, setVoices] = useState([]);
   const [blocked, setBlocked] = useState([]);
@@ -48,6 +58,9 @@ export function ProfilePage({
       setFirstName(profile.first_name || "");
       setLastName(profile.last_name || "");
       setProgramme(profile.programme || "");
+      setInstitutionType(profile.institution_type || "UNIVERSITY");
+      setPhone(profile.phone || "");
+      setNewUsername(profile.username || "");
       setCampus(profile.campus || "Ggaba");
       setYearOfStudy(profile.year_of_study ? String(profile.year_of_study) : "");
       setBio(profile.bio || "");
@@ -79,6 +92,8 @@ export function ProfilePage({
         first_name: firstName,
         last_name: lastName,
         programme,
+        institution_type: institutionType,
+        phone: phone.trim(),
         campus,
         year_of_study: yearOfStudy ? Number(yearOfStudy) : null,
         bio,
@@ -103,8 +118,8 @@ export function ProfilePage({
   const segBtnStyle = (active) => ({
     padding: "9px 12px",
     borderRadius: "10px",
-    border: active ? "1px solid var(--brand-blue)" : "1px solid var(--border-color)",
-    background: active ? "rgba(75, 107, 251, 0.1)" : "var(--bg-input)",
+    border: "none",
+    background: active ? "rgba(75, 107, 251, 0.16)" : "var(--bg-input)",
     color: active ? "var(--brand-blue)" : "var(--text-primary)",
     fontSize: "12.5px",
     fontWeight: 600,
@@ -135,8 +150,7 @@ export function ProfilePage({
             key={t.id}
             type="button"
             onClick={() => setSection(t.id)}
-            className={`ku-nav-pill ${section === t.id ? "active" : ""}`}
-            style={{ border: "1px solid var(--border-color)" }}
+            className={`ku-nav-pill ku-settings-nav-clean ${section === t.id ? "active" : ""}`}
           >
             {t.icon}
             <span>{t.label}</span>
@@ -144,7 +158,7 @@ export function ProfilePage({
         ))}
       </div>
 
-      <div className="ku-card">
+      <div className="ku-borderless-card">
         {section === "profile" && (
           <>
             <div style={{ display: "flex", alignItems: "center", gap: "18px", flexWrap: "wrap", marginBottom: "22px" }}>
@@ -220,8 +234,23 @@ export function ProfilePage({
                   </div>
                 </div>
                 <div className="auth-field" style={{ margin: 0 }}>
+                  <label style={{ color: "var(--text-secondary)" }}>Institution Level</label>
+                  <div className="auth-input-wrap" style={{ background: "var(--bg-input)", border: "none" }}>
+                    <select value={institutionType} onChange={(e) => setInstitutionType(e.target.value)} style={{ width: "100%", border: "none", background: "transparent", padding: "11px 0", outline: "none" }}>
+                      <option value="UNIVERSITY">University</option>
+                      <option value="SECONDARY">Secondary School</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="auth-field" style={{ margin: 0 }}>
+                  <label style={{ color: "var(--text-secondary)" }}>Phone Contact (Masked in Group Chats)</label>
+                  <div className="auth-input-wrap" style={{ background: "var(--bg-input)", border: "none" }}>
+                    <input type="text" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+256 7XX XXX XXX" style={{ color: "var(--text-primary)" }} />
+                  </div>
+                </div>
+                <div className="auth-field" style={{ margin: 0 }}>
                   <label style={{ color: "var(--text-secondary)" }}>Campus</label>
-                  <div className="auth-input-wrap" style={{ background: "var(--bg-input)", borderColor: "var(--border-color)" }}>
+                  <div className="auth-input-wrap" style={{ background: "var(--bg-input)", border: "none" }}>
                     <select value={campus} onChange={(e) => setCampus(e.target.value)} style={{ width: "100%", border: "none", background: "transparent", padding: "11px 0", outline: "none" }}>
                       {["Ggaba", "Luwero", "Jinja", "Masaka", "Mutundwe", "Other University"].map((c) => (
                         <option key={c} value={c}>{c}</option>
@@ -452,14 +481,79 @@ export function ProfilePage({
         )}
 
         {section === "account" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-            <div>
-              <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
-              <button type="button" onClick={() => setConfirmLogoutOpen(true)} className="ku-btn-primary" style={{ background: "#0f172a" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+            <div className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
+              <h4 style={{ margin: "0 0 6px" }}>Change Username</h4>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <input
+                  type="text"
+                  value={newUsername}
+                  onChange={(e) => setNewUsername(e.target.value)}
+                  placeholder="New username (3-30 chars)"
+                  className="msg-field-input"
+                  style={{ flex: 1, margin: 0, border: "none", background: "var(--bg-surface)" }}
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setUsernameMsg("");
+                    try {
+                      const updated = await api.changeUsername(newUsername.trim());
+                      onProfileUpdated(updated);
+                      setUsernameMsg("Username updated.");
+                    } catch (err) {
+                      setUsernameMsg(err.message || "Could not update username.");
+                    }
+                  }}
+                  className="ku-btn-primary"
+                >
+                  Update Username
+                </button>
+              </div>
+              {usernameMsg && <span style={{ fontSize: "12px", color: "var(--brand-blue)" }}>{usernameMsg}</span>}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setPasswordErr("");
+                setPasswordMsg("");
+                try {
+                  await api.changePassword(currentPassword, newPassword, confirmNewPassword);
+                  setCurrentPassword("");
+                  setNewPassword("");
+                  setConfirmNewPassword("");
+                  setPasswordMsg("Password updated securely.");
+                } catch (err) {
+                  setPasswordErr(err.message || "Could not change password.");
+                }
+              }}
+              className="ku-borderless-row"
+              style={{ flexDirection: "column", alignItems: "stretch" }}
+            >
+              <h4 style={{ margin: "0 0 6px" }}>Change Password</h4>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "8px" }}>
+                <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="msg-field-input" style={{ margin: 0, border: "none", background: "var(--bg-surface)" }} />
+                <input type="password" required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password" className="msg-field-input" style={{ margin: 0, border: "none", background: "var(--bg-surface)" }} />
+                <input type="password" required value={confirmNewPassword} onChange={(e) => setConfirmNewPassword(e.target.value)} placeholder="Confirm new password" className="msg-field-input" style={{ margin: 0, border: "none", background: "var(--bg-surface)" }} />
+              </div>
+              {passwordErr && <span style={{ fontSize: "12px", color: "var(--danger)" }}>{passwordErr}</span>}
+              {passwordMsg && <span style={{ fontSize: "12px", color: "#059669" }}>{passwordMsg}</span>}
+              <button type="submit" className="ku-btn-primary" style={{ alignSelf: "flex-start" }}>
+                Update Password
+              </button>
+            </form>
+
+            <div className="ku-borderless-row">
+              <div>
+                <h4 style={{ margin: "0 0 2px" }}>Log Out</h4>
+                <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>You will be asked to confirm before signing out.</span>
+              </div>
+              <button type="button" onClick={() => setConfirmLogoutOpen(true)} className="ku-logout-btn-clean">
                 <LogOut size={15} /> Log Out
               </button>
             </div>
-            <div style={{ padding: "16px", borderRadius: "12px", border: "1px solid #fecaca", background: "var(--danger-bg)" }}>
+            <div style={{ padding: "16px", borderRadius: "12px", border: "none", background: "var(--danger-bg)" }}>
               <h4 style={{ margin: "0 0 6px", color: "var(--danger)" }}>Delete Account (Danger Zone)</h4>
               <p style={{ margin: "0 0 12px", fontSize: "12.5px", color: "var(--danger)" }}>
                 Permanently erase your profile, uploaded photos, and messages.

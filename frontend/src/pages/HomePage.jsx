@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowRight,
   ArrowUp,
@@ -10,12 +10,52 @@ import {
   MessageSquare,
   Trophy,
 } from "lucide-react";
+import { api } from "../api";
 
 export function HomePage({ authenticated, user, onNavigate }) {
+  const [appearance, setAppearance] = useState({
+    hero_slideshow_enabled: false,
+    hero_slide_interval_ms: 5000,
+    slides: [],
+  });
+  const [slideIdx, setSlideIdx] = useState(0);
+
+  useEffect(() => {
+    api
+      .getSiteAppearance()
+      .then((data) => {
+        if (data) setAppearance(data);
+      })
+      .catch(() => {});
+  }, []);
+
+  const slides = Array.isArray(appearance?.slides) ? appearance.slides.slice(0, 6) : [];
+  useEffect(() => {
+    if (!appearance?.hero_slideshow_enabled || slides.length <= 1) return;
+    const ms = Math.max(2000, Number(appearance.hero_slide_interval_ms || 5000));
+    const timer = setInterval(() => {
+      setSlideIdx((prev) => (prev + 1) % slides.length);
+    }, ms);
+    return () => clearInterval(timer);
+  }, [appearance?.hero_slideshow_enabled, appearance?.hero_slide_interval_ms, slides.length]);
+
+  const activeSlide =
+    slides.length > 0
+      ? appearance.hero_slideshow_enabled
+        ? slides[slideIdx % slides.length]
+        : slides[0]
+      : null;
+  const heroBg = activeSlide?.url || "/images/hackathon.jpg";
+
   return (
     <div id="top" className="home-page">
-      {/* Hero Section (Duplicating home page.jpe) */}
-      <section className="home-hero-wrap">
+      {/* Hero Section */}
+      <section
+        className="home-hero-wrap"
+        style={{
+          backgroundImage: `linear-gradient(180deg, rgba(9, 14, 20, 0.72) 0%, rgba(9, 14, 20, 0.56) 48%, rgba(9, 14, 20, 0.88) 100%), url("${heroBg}")`,
+        }}
+      >
         {/* Top Glassmorphic Navbar */}
         <header className="home-navbar">
           <a href="#top" className="home-brand">
@@ -134,6 +174,19 @@ export function HomePage({ authenticated, user, onNavigate }) {
             different campuses, particularly Kampala University, Luwero, Jinja, Ggaba, Masaka, and
             Mutundwe.
           </p>
+          {slides.length > 1 && appearance.hero_slideshow_enabled && (
+            <div className="home-slide-dots" aria-label="Home background slideshow controls">
+              {slides.map((s, idx) => (
+                <button
+                  key={s.id || idx}
+                  type="button"
+                  onClick={() => setSlideIdx(idx)}
+                  className={`home-slide-dot ${slideIdx % slides.length === idx ? "active" : ""}`}
+                  title={s.title || `Slide ${idx + 1}`}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </section>
 

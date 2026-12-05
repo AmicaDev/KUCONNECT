@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bot, Check, Copy, Send, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Bot, Check, Copy, Flag, Send, ThumbsDown, ThumbsUp } from "lucide-react";
 import { api } from "../api";
 import { copyToClipboard, getChatTypographyStyle } from "../utils/chatAppearance";
 
@@ -21,6 +21,7 @@ export function ChatbotPage({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [copiedId, setCopiedId] = useState(null);
+  const [flaggedIds, setFlaggedIds] = useState({});
   const endRef = useRef(null);
   const textareaRef = useRef(null);
   const chatTypography = getChatTypographyStyle(prefs);
@@ -221,6 +222,20 @@ export function ChatbotPage({
                           title="Not helpful"
                         >
                           <ThumbsDown size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!m.public_id || flaggedIds[m.public_id]}
+                          onClick={async () => {
+                            if (!m.public_id) return;
+                            await api.flagAiResponse(m.public_id, "HALLUCINATION", "Flagged by user from AI Chatbot").catch(() => {});
+                            setFlaggedIds((prev) => ({ ...prev, [m.public_id]: true }));
+                          }}
+                          className="ku-copy-btn"
+                          title="Flag AI response for Moderator review"
+                        >
+                          <Flag size={11} />
+                          {flaggedIds[m.public_id] ? "Flagged" : "Flag"}
                         </button>
                       </>
                     )}

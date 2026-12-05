@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from apps.accounts import presence
+from apps.accounts.models import mask_phone
 
 from .models import DirectMessage, GroupInvite, MessageThread, StarredMessage
 
@@ -109,6 +110,10 @@ class MessageThreadListSerializer(serializers.ModelSerializer):
             "description",
             "avatar_color",
             "created_by",
+            "course",
+            "institution_type",
+            "is_locked",
+            "is_readonly_announcements",
             "last_message_at",
             "last_message",
             "recipient",
@@ -194,20 +199,26 @@ class MessageThreadListSerializer(serializers.ModelSerializer):
 
     def get_participants_list(self, obj):
         items = []
+        is_group = obj.thread_type in (MessageThread.Type.GROUP, MessageThread.Type.CAMPUS_CHANNEL)
         for p in obj.participants.all():
             prof = getattr(p, "student_profile", None)
-            items.append({
+            entry = {
                 "id": p.id,
                 "username": p.username,
                 "display_name": p.display_name,
                 "role": p.role,
                 "programme": prof.programme if prof else "",
+                "institution_type": prof.institution_type if prof else "UNIVERSITY",
                 "avatar_color": prof.avatar_color if prof else "#4b6bfb",
                 "avatar_url": prof.avatar.url if (prof and prof.avatar) else "",
                 "availability_status": presence.get_presence_status(p, profile=prof),
                 "is_online": presence.is_user_online(p, profile=prof),
                 "last_seen": prof.last_seen if prof else None,
-            })
+            }
+            if is_group:
+                # Never expose raw student contact numbers in group chats.
+                entry["contact_masked"] = mask_phone(prof.phone if prof else "")
+            items.append(entry)
         return items
 
     def get_recipient(self, obj):

@@ -23,6 +23,7 @@ export function OnboardingModal({ open, profile, onCompleted, onStartChat }) {
   const [step, setStep] = useState(1);
   const [bio, setBio] = useState("");
   const [universityChoice, setUniversityChoice] = useState("Kampala University");
+  const [institutionType, setInstitutionType] = useState("UNIVERSITY");
   const [customUniversity, setCustomUniversity] = useState("");
   const [campus, setCampus] = useState("Ggaba");
   const [departmentChoice, setDepartmentChoice] = useState("Computer Science and Information Technology");
@@ -48,6 +49,7 @@ export function OnboardingModal({ open, profile, onCompleted, onStartChat }) {
         setCustomUniversity(profile.university);
       }
       if (profile.department) setDepartmentChoice(profile.department);
+      if (profile.institution_type) setInstitutionType(profile.institution_type);
       if (profile.campus) setCampus(profile.campus);
       if (profile.faculty) setFaculty(profile.faculty);
       if (profile.year_of_study) setYearOfStudy(String(profile.year_of_study));
@@ -65,6 +67,7 @@ export function OnboardingModal({ open, profile, onCompleted, onStartChat }) {
     try {
       const updated = await api.updateProfile({
         bio: bio.trim(),
+        institution_type: institutionType,
         university: finalUniversity,
         campus: universityChoice === "Kampala University" ? campus || "Ggaba" : "",
         department: finalDepartment,
@@ -99,6 +102,20 @@ export function OnboardingModal({ open, profile, onCompleted, onStartChat }) {
             <p style={{ margin: "0 0 14px", fontSize: "13px", color: "var(--text-muted)" }}>
               Tell us about your university, course, and bio so we can match you with classmates and friends.
             </p>
+
+            <label className="msg-field-label">Institution Level (University or Secondary)</label>
+            <select
+              value={institutionType}
+              onChange={(e) => {
+                const next = e.target.value;
+                setInstitutionType(next);
+                api.getDepartments(next).then((d) => setDepartments(Array.isArray(d) ? d : d?.results || [])).catch(() => {});
+              }}
+              className="msg-field-input"
+            >
+              <option value="UNIVERSITY">University</option>
+              <option value="SECONDARY">Secondary School</option>
+            </select>
 
             <label className="msg-field-label">University</label>
             <select

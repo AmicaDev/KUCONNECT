@@ -59,6 +59,7 @@ class CourseUnitSerializer(serializers.ModelSerializer):
 class CourseSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(source="department.name", read_only=True)
     units = CourseUnitSerializer(many=True, read_only=True)
+    enrolled_count = serializers.IntegerField(source="enrollments.count", read_only=True)
 
     class Meta:
         model = Course
@@ -66,15 +67,17 @@ class CourseSerializer(serializers.ModelSerializer):
             "id",
             "department",
             "department_name",
+            "institution_type",
             "code",
             "name",
             "level",
             "description",
             "is_active",
+            "enrolled_count",
             "units",
             "created_at",
         )
-        read_only_fields = ("id", "department_name", "units", "created_at")
+        read_only_fields = ("id", "department_name", "enrolled_count", "units", "created_at")
 
 
 class QuizQuestionPublicSerializer(serializers.ModelSerializer):
@@ -105,6 +108,10 @@ class QuizListSerializer(serializers.ModelSerializer):
             "time_limit_minutes",
             "is_ai_generated",
             "quiz_date",
+            "scheduled_at",
+            "closes_at",
+            "results_released",
+            "review_status",
             "question_count",
         )
 
@@ -140,6 +147,10 @@ class QuizAttemptSerializer(serializers.ModelSerializer):
             "score",
             "total",
             "percentage",
+            "tab_switches",
+            "duration_seconds",
+            "proctor_status",
+            "proctor_notes",
             "completed_at",
         )
 

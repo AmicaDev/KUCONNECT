@@ -41,6 +41,11 @@ class RegisterSerializer(serializers.Serializer):
         required=False,
         default="STUDENT",
     )
+    institution_type = serializers.ChoiceField(
+        choices=["UNIVERSITY", "SECONDARY"],
+        required=False,
+        default="UNIVERSITY",
+    )
     education_level = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")
     university = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
     department = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
@@ -130,30 +135,40 @@ class UsernameChangeSerializer(serializers.Serializer):
 class UserManageSerializer(serializers.ModelSerializer):
     display_name = serializers.CharField(read_only=True)
     registration_type = serializers.SerializerMethodField()
+    institution_type = serializers.SerializerMethodField()
     university = serializers.SerializerMethodField()
     department = serializers.SerializerMethodField()
     campus = serializers.SerializerMethodField()
     availability_status = serializers.SerializerMethodField()
     is_online = serializers.SerializerMethodField()
     last_seen = serializers.SerializerMethodField()
+    muted_until = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = (
             "id", "username", "email", "first_name", "last_name", "display_name",
             "role", "is_active", "email_verified", "date_joined", "last_login",
-            "registration_type", "university", "department", "campus",
-            "availability_status", "is_online", "last_seen",
+            "registration_type", "institution_type", "university", "department", "campus",
+            "availability_status", "is_online", "last_seen", "muted_until",
         )
         read_only_fields = (
             "id", "username", "email", "date_joined", "last_login", "display_name",
-            "registration_type", "university", "department", "campus",
-            "availability_status", "is_online", "last_seen",
+            "registration_type", "institution_type", "university", "department", "campus",
+            "availability_status", "is_online", "last_seen", "muted_until",
         )
 
     def get_registration_type(self, obj) -> str:
         prof = getattr(obj, "student_profile", None)
         return prof.registration_type if prof else "STUDENT"
+
+    def get_institution_type(self, obj) -> str:
+        prof = getattr(obj, "student_profile", None)
+        return prof.institution_type if prof else "UNIVERSITY"
+
+    def get_muted_until(self, obj):
+        prof = getattr(obj, "student_profile", None)
+        return prof.muted_until if prof else None
 
     def get_university(self, obj) -> str:
         prof = getattr(obj, "student_profile", None)
@@ -226,6 +241,7 @@ class StudentProfileSerializer(serializers.ModelSerializer):
             "display_name",
             "role",
             "registration_type",
+            "institution_type",
             "education_level",
             "university",
             "department",

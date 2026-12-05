@@ -39,6 +39,13 @@ class AISettings(models.Model):
     history_turns = models.PositiveSmallIntegerField(default=6, validators=[MaxValueValidator(20)],
                                                      help_text="How many earlier question-and-answer pairs the assistant sees.")
     cache_seconds = models.PositiveIntegerField(default=3600, help_text="0 turns answer caching off.")
+    citation_strictness = models.CharField(
+        max_length=16,
+        choices=[("STRICT", "Strict"), ("BALANCED", "Balanced"), ("FLEXIBLE", "Flexible")],
+        default="BALANCED",
+    )
+    group_ai_enabled = models.BooleanField(default=True)
+    group_ai_auto_reply_rules = models.JSONField(default=list, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
                                    on_delete=models.SET_NULL, related_name="+")
@@ -94,3 +101,49 @@ class AIProviderLog(models.Model):
     class Meta:
         ordering = ["-created_at"]
         indexes = [models.Index(fields=["provider", "ok", "created_at"], name="ai_log_provider_idx")]
+
+
+class AIResponseFlag(models.Model):
+    """Student-reported AI hallucination or unsafe output for Moderator review."""
+
+    class Category(models.TextChoices):
+        HALLUCINATION = "HALLUCINATION", "Factual Error / Hallucination"
+        UNSAFE = "UNSAFE", "Unsafe / Harmful Content"
+        OFFENSIVE = "OFFENSIVE", "Inappropriate Tone"
+        OTHER = "OTHER", "Other Issue"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending Review"
+        CONFIRMED = "CONFIRMED", "Confirmed & Flagged"
+        DISMISSED = "DISMISSED", "Dismissed"
+        ESCALATED = "ESCALATED", "Escalated to Super Admin"
+
+    message = models.ForeignKey(
+        "conversations.ChatMessage",
+        on_delete=models.CASCADE,
+        related_name="ai_flags",
+    )
+    reporter = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="filed_ai_flags",
+    )
+    category = models.CharField(max_length=20, choices=Category.choices, default=Category.HALLUCINATION)
+    details = models.TextField(blank=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    moderator_notes = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reviewed_ai_flags",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"Flag #{self.id} [{self.category} - {self.status}]"

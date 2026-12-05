@@ -4,6 +4,7 @@ from django.conf import settings
 from django.contrib.auth import login, logout, update_session_auth_hash
 from django.middleware.csrf import get_token
 from django.db.models import Q
+from django.utils import timezone
 from rest_framework import generics, viewsets
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -12,7 +13,7 @@ from rest_framework.views import APIView
 
 from apps.core.responses import ok
 
-from . import audit, presence, services
+from . import audit, permissions, presence, services
 from .models import AuditLog, User
 from .permissions import IsAdminRole
 from .serializers import (
@@ -85,6 +86,7 @@ class RegisterView(_PublicAuthView):
             first_name=data.get("first_name", ""),
             last_name=data.get("last_name", ""),
             registration_type=data.get("registration_type", "STUDENT"),
+            institution_type=data.get("institution_type", "UNIVERSITY"),
             education_level=data.get("education_level", ""),
             university=data.get("university", ""),
             department=data.get("department", ""),
@@ -722,6 +724,7 @@ def _serialize_directory_user(u, friend_ids=None):
         "display_name": u.display_name,
         "role": u.role,
         "registration_type": prof.registration_type if prof else "STUDENT",
+        "institution_type": prof.institution_type if prof else "UNIVERSITY",
         "education_level": prof.education_level if prof else "",
         "university": prof.university if prof else "",
         "department": prof.department if prof else "",
@@ -757,6 +760,7 @@ class UserDirectoryView(APIView):
 
         q = (request.query_params.get("q") or "").strip()
         filter_mode = (request.query_params.get("filter") or "all").strip().lower()
+        inst_type = (request.query_params.get("institution_type") or "").strip().upper()
         blocked_ids = set(
             BlockedUser.objects.filter(blocker=request.user).values_list("blocked_id", flat=True)
         )
@@ -771,6 +775,8 @@ class UserDirectoryView(APIView):
             .exclude(role__in=[User.Role.SUPERADMIN, User.Role.ADMIN])
             .select_related("student_profile")
         )
+        if inst_type in ("UNIVERSITY", "SECONDARY"):
+            qs = qs.filter(student_profile__institution_type=inst_type)
         if q:
             qs = qs.filter(
                 Q(username__icontains=q)
@@ -897,5 +903,101 @@ class PeopleYouMayKnowView(APIView):
 
         ranked = sorted(qs[:60], key=_rank)[:30]
         return ok([_serialize_directory_user(u, friend_ids) for u in ranked])
+
+
+class AdminCreateUserView(APIView):
+    permission_classes = [IsAdminRole]
+
+    def post(self, request):
+        from .models import StudentProfile
+
+        username = (request.data.get("username") or "").strip()
+        email = (request.data.get("email") or "").strip().lower()
+        password = request.data.get("password") or ""
+        first_name = (request.data.get("first_name") or "").strip()[:60]
+        last_name = (request.data.get("last_name") or "").strip()[:60]
+        role = (request.data.get("role") or User.Role.STUDENT).strip().upper()
+        institution_type = (request.data.get("institution_type") or "UNIVERSITY").strip().upper()
+        university = (request.data.get("university") or "Kampala University").strip()[:150]
+        department = (request.data.get("department") or "").strip()[:150]
+
+        if not username or not email or len(password) < 8:
+            return Response({"success": False, "message": "Username, email, and password (8+ chars) are required."}, status=400)
+        if role not in User.Role.values:
+            return Response({"success": False, "message": "Invalid role."}, status=400)
+        if role == User.Role.SUPERADMIN and request.user.role != User.Role.SUPERADMIN:
+            return Response({"success": False, "message": "Only Super Admin can create Super Admin accounts."}, status=403)
+        if User.objects.filter(username__iexact=username).exists() or User.objects.filter(email__iexact=email).exists():
+            return Response({"success": False, "message": "Username or email already exists."}, status=400)
+
+        user = User.objects.create_user(
+            username=username,
+            email=email,
+            password=password,
+            first_name=first_name,
+            last_name=last_name,
+            role=role,
+            email_verified=True,
+        )
+        user.is_staff = role in (User.Role.SUPERADMIN, User.Role.ADMIN, User.Role.STAFF, User.Role.KNOWLEDGE_ADMIN, User.Role.MODERATOR)
+        user.is_superuser = role == User.Role.SUPERADMIN
+        user.save(update_fields=["is_staff", "is_superuser"])
+        StudentProfile.objects.create(
+            user=user,
+            registration_type="LECTURER" if role == User.Role.LECTURER else ("TEACHER" if role == User.Role.TEACHER else "STUDENT"),
+            institution_type=institution_type if institution_type in ("UNIVERSITY", "SECONDARY") else "UNIVERSITY",
+            university=university,
+            department=department,
+            onboarding_completed=True,
+        )
+        audit.record("admin.user_created", actor=request.user, obj=user, new={"username": username, "role": role}, request=request)
+        return ok(UserManageSerializer(user).data, "User account created", status=201)
+
+
+class ModeratorAuditLogView(generics.ListAPIView):
+    permission_classes = [permissions.IsModeratorRole]
+    serializer_class = AuditLogSerializer
+
+    def get_queryset(self):
+        return AuditLog.objects.select_related("actor").order_by("-created_at")[:100]
+
+
+class ModeratorMuteUserView(APIView):
+    permission_classes = [permissions.IsModeratorRole]
+
+    def post(self, request, pk):
+        from datetime import timedelta
+        from .models import StudentProfile
+
+        target = generics.get_object_or_404(User, pk=pk)
+        if target.role in (User.Role.SUPERADMIN, User.Role.ADMIN):
+            return Response({"success": False, "message": "Moderators cannot mute or suspend Admin accounts."}, status=403)
+        action_name = (request.data.get("action") or "mute").strip().lower()
+        hours = int(request.data.get("hours") or 24)
+        reason = (request.data.get("reason") or "").strip()[:200]
+        prof, _ = StudentProfile.objects.get_or_create(user=target)
+        if action_name == "mute":
+            prof.muted_until = timezone.now() + timedelta(hours=max(1, min(720, hours)))
+            prof.save(update_fields=["muted_until", "updated_at"])
+        elif action_name == "unmute":
+            prof.muted_until = None
+            prof.save(update_fields=["muted_until", "updated_at"])
+        elif action_name == "suspend":
+            target.is_active = False
+            target.save(update_fields=["is_active"])
+        elif action_name == "activate":
+            target.is_active = True
+            target.save(update_fields=["is_active"])
+        else:
+            return Response({"success": False, "message": "Invalid action (use mute, unmute, suspend, activate)."}, status=400)
+        audit.record(
+            f"moderator.user_{action_name}",
+            actor=request.user,
+            obj=target,
+            new={"action": action_name, "hours": hours},
+            reason=reason,
+            request=request,
+        )
+        return ok(UserManageSerializer(target).data, f"Action '{action_name}' applied to @{target.username}")
 
 

@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   Bell,
   BookOpen,
   Bot,
   Building2,
   DatabaseBackup,
   Eye,
+  Image as ImageIcon,
   LogOut,
   Menu,
   MessageSquare,
@@ -18,6 +20,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
@@ -32,6 +35,7 @@ const ALL_ROLES = [
   "MODERATOR",
   "KNOWLEDGE_ADMIN",
   "ADMIN",
+  "SUPERADMIN",
 ];
 
 const CAMPUSES = ["Kampala University", "Ggaba", "Luwero", "Jinja", "Masaka", "Mutundwe"];
@@ -45,9 +49,37 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
   // Overview
   const [overview, setOverview] = useState(null);
 
-  // Users
+  // Users & Create User
   const [users, setUsers] = useState([]);
   const [userQuery, setUserQuery] = useState("");
+  const [newUsername, setNewUsername] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newFirst, setNewFirst] = useState("");
+  const [newLast, setNewLast] = useState("");
+  const [newRole, setNewRole] = useState("STUDENT");
+  const [newInstType, setNewInstType] = useState("UNIVERSITY");
+  const [creatingUser, setCreatingUser] = useState(false);
+
+  // Site Appearance (6-Image Home Slideshow) & Retention Policy
+  const [siteAppearance, setSiteAppearance] = useState({
+    hero_slideshow_enabled: false,
+    hero_slide_interval_ms: 5000,
+    message_retention_days: 365,
+    slides: [],
+  });
+  const [slideTitle, setSlideTitle] = useState("");
+  const [slideCaption, setSlideCaption] = useState("");
+  const [slideUrl, setSlideUrl] = useState("");
+  const [slideFile, setSlideFile] = useState(null);
+  const [retentionDays, setRetentionDays] = useState(365);
+
+  // Moderator Escalations
+  const [escalations, setEscalations] = useState({
+    ai_flags: [],
+    proctoring: [],
+    message_reports: [],
+  });
 
   // Departments, Courses, Units & Quizzes
   const [departments, setDepartments] = useState([]);
@@ -148,6 +180,15 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
         setMsgThreads((await api.adminGetThreads("all", msgQuery)) || []);
       } else if (currentTab === "recycle") {
         setRecycleItems((await api.adminGetRecycleBin()) || []);
+      } else if (currentTab === "site_config") {
+        const sa = await api.getSiteAppearance();
+        if (sa) {
+          setSiteAppearance(sa);
+          setRetentionDays(sa.message_retention_days || 365);
+        }
+      } else if (currentTab === "escalations") {
+        const esc = await api.adminGetEscalations();
+        setEscalations(esc || { ai_flags: [], proctoring: [], message_reports: [] });
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not load admin data.");
@@ -251,6 +292,8 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
     { id: "ai_readonly", label: "KUCONNECT AI (Read-Only)", icon: <Bot size={16} /> },
     { id: "msg_readonly", label: "Messenger (Read-Only)", icon: <MessageSquare size={16} /> },
     { id: "recycle", label: "Recycle Bin", icon: <Trash2 size={16} /> },
+    { id: "site_config", label: "Home Slides & Retention", icon: <ImageIcon size={16} /> },
+    { id: "escalations", label: "Moderator Escalations", icon: <AlertTriangle size={16} /> },
   ];
 
   return (
@@ -287,14 +330,14 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
           </nav>
         </div>
 
-        <div style={{ borderTop: "1px solid var(--border-color)", paddingTop: "12px" }}>
+        <div style={{ paddingTop: "12px" }}>
           <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "2px" }}>{profile?.display_name}</div>
           <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "10px" }}>@{profile?.username}</div>
           <button
             type="button"
             onClick={() => setLogoutOpen(true)}
-            className="admin-nav-btn"
-            style={{ color: "var(--danger)" }}
+            className="ku-logout-btn-clean"
+            style={{ width: "100%", justifyContent: "flex-start" }}
           >
             <LogOut size={16} />
             <span>Log Out</span>
@@ -380,22 +423,113 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
           )}
 
           {tab === "users" && (
-            <div className="ku-card">
-              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", marginBottom: "14px" }}>
-                <h2 style={{ margin: 0, fontSize: "16px" }}>Manage Registered Users</h2>
-                <div className="msg-search-input-wrap" style={{ width: "280px" }}>
-                  <Search size={15} color="#64748b" />
-                  <input
-                    type="text"
-                    value={userQuery}
-                    onChange={(e) => {
-                      setUserQuery(e.target.value);
-                      api.getAdminUsers(e.target.value).then((d) => setUsers(Array.isArray(d) ? d : d?.results || []));
-                    }}
-                    placeholder="Search name, email, university..."
-                  />
+            <div style={{ display: "grid", gap: "14px" }}>
+              <form
+                className="ku-borderless-card"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newUsername.trim() || !newEmail.trim() || !newPassword) {
+                    showToast("Username, email, and password are required.");
+                    return;
+                  }
+                  setCreatingUser(true);
+                  try {
+                    await api.adminCreateUser({
+                      username: newUsername.trim(),
+                      email: newEmail.trim(),
+                      password: newPassword,
+                      first_name: newFirst.trim(),
+                      last_name: newLast.trim(),
+                      role: newRole,
+                      institution_type: newInstType,
+                    });
+                    setNewUsername("");
+                    setNewEmail("");
+                    setNewPassword("");
+                    setNewFirst("");
+                    setNewLast("");
+                    showToast("User account created");
+                    loadTabData("users");
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : "Could not create user.");
+                  } finally {
+                    setCreatingUser(false);
+                  }
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "12px" }}>
+                  <UserPlus size={16} color="#4b6bfb" />
+                  <h2 style={{ margin: 0, fontSize: "15px" }}>Create New Account</h2>
                 </div>
-              </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
+                  <input
+                    className="ku-auth-input"
+                    value={newFirst}
+                    onChange={(e) => setNewFirst(e.target.value)}
+                    placeholder="First name"
+                  />
+                  <input
+                    className="ku-auth-input"
+                    value={newLast}
+                    onChange={(e) => setNewLast(e.target.value)}
+                    placeholder="Last name"
+                  />
+                  <input
+                    className="ku-auth-input"
+                    value={newUsername}
+                    onChange={(e) => setNewUsername(e.target.value)}
+                    placeholder="Username *"
+                    required
+                  />
+                  <input
+                    type="email"
+                    className="ku-auth-input"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="Email address *"
+                    required
+                  />
+                  <input
+                    type="password"
+                    className="ku-auth-input"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Password *"
+                    required
+                  />
+                  <select className="ku-auth-input" value={newRole} onChange={(e) => setNewRole(e.target.value)}>
+                    {ALL_ROLES.map((r) => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                  <select className="ku-auth-input" value={newInstType} onChange={(e) => setNewInstType(e.target.value)}>
+                    <option value="UNIVERSITY">University</option>
+                    <option value="SECONDARY">Secondary School</option>
+                  </select>
+                </div>
+                <div style={{ marginTop: "10px" }}>
+                  <button type="submit" disabled={creatingUser} className="ku-btn-primary">
+                    <Plus size={14} /> {creatingUser ? "Creating..." : "Create Account"}
+                  </button>
+                </div>
+              </form>
+
+              <div className="ku-card">
+                <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", marginBottom: "14px" }}>
+                  <h2 style={{ margin: 0, fontSize: "16px" }}>Manage Registered Users</h2>
+                  <div className="msg-search-input-wrap" style={{ width: "280px" }}>
+                    <Search size={15} color="#64748b" />
+                    <input
+                      type="text"
+                      value={userQuery}
+                      onChange={(e) => {
+                        setUserQuery(e.target.value);
+                        api.getAdminUsers(e.target.value).then((d) => setUsers(Array.isArray(d) ? d : d?.results || []));
+                      }}
+                      placeholder="Search name, email, university..."
+                    />
+                  </div>
+                </div>
 
               <div className="ku-table-wrap">
                 <table className="ku-table">
@@ -471,6 +605,7 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
                     ))}
                   </tbody>
                 </table>
+              </div>
               </div>
             </div>
           )}
@@ -1259,6 +1394,252 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
               </div>
             </div>
           )}
+
+          {tab === "site_config" && (
+            <div className="admin-two-col">
+              <div className="ku-borderless-card">
+                <h2 style={{ margin: "0 0 8px", fontSize: "16px" }}>Home Page Background &amp; 6-Image Slideshow</h2>
+                <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "var(--text-muted)" }}>
+                  Upload up to 6 background slides and switch the public Home Page hero between a static view and an animated 6-image slideshow.
+                </p>
+
+                <div className="ku-borderless-row" style={{ marginBottom: "14px" }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: "13.5px" }}>Enable Home Page Slideshow</div>
+                    <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                      Active slides: {(siteAppearance.slides || []).length} / 6
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(siteAppearance.hero_slideshow_enabled)}
+                    onChange={async (e) => {
+                      const next = e.target.checked;
+                      const updated = await api.adminUpdateSiteAppearance({ hero_slideshow_enabled: next });
+                      setSiteAppearance(updated);
+                      showToast(next ? "Home slideshow enabled" : "Home slideshow paused");
+                    }}
+                  />
+                </div>
+
+                <div style={{ marginBottom: "16px" }}>
+                  <label className="ku-form-label">Slide Interval Speed</label>
+                  <select
+                    className="ku-auth-input"
+                    value={siteAppearance.hero_slide_interval_ms || 5000}
+                    onChange={async (e) => {
+                      const ms = Number(e.target.value);
+                      const updated = await api.adminUpdateSiteAppearance({ hero_slide_interval_ms: ms });
+                      setSiteAppearance(updated);
+                      showToast("Slide interval updated");
+                    }}
+                  >
+                    <option value={3000}>Fast (3 seconds)</option>
+                    <option value={5000}>Standard (5 seconds)</option>
+                    <option value={7500}>Slow (7.5 seconds)</option>
+                    <option value={10000}>Relaxed (10 seconds)</option>
+                  </select>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!slideFile && !slideUrl.trim()) {
+                      showToast("Select an image file or paste an image URL.");
+                      return;
+                    }
+                    try {
+                      const updated = await api.adminAddHomeSlide({
+                        image: slideFile || undefined,
+                        image_url: slideUrl.trim() || undefined,
+                        title: slideTitle.trim(),
+                        caption: slideCaption.trim(),
+                      });
+                      setSiteAppearance(updated);
+                      setSlideTitle("");
+                      setSlideCaption("");
+                      setSlideUrl("");
+                      setSlideFile(null);
+                      showToast("Home slide added");
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Could not add slide.");
+                    }
+                  }}
+                >
+                  <h3 style={{ margin: "0 0 10px", fontSize: "14px" }}>Add Slide Image ({(siteAppearance.slides || []).length}/6)</h3>
+                  <div style={{ display: "grid", gap: "8px" }}>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={(siteAppearance.slides || []).length >= 6}
+                      onChange={(e) => setSlideFile(e.target.files?.[0] || null)}
+                    />
+                    <input
+                      className="ku-auth-input"
+                      value={slideUrl}
+                      onChange={(e) => setSlideUrl(e.target.value)}
+                      placeholder="Or paste image URL (https://...)"
+                      disabled={(siteAppearance.slides || []).length >= 6}
+                    />
+                    <input
+                      className="ku-auth-input"
+                      value={slideTitle}
+                      onChange={(e) => setSlideTitle(e.target.value)}
+                      placeholder="Slide title (optional)"
+                      disabled={(siteAppearance.slides || []).length >= 6}
+                    />
+                    <input
+                      className="ku-auth-input"
+                      value={slideCaption}
+                      onChange={(e) => setSlideCaption(e.target.value)}
+                      placeholder="Short caption (optional)"
+                      disabled={(siteAppearance.slides || []).length >= 6}
+                    />
+                    <button
+                      type="submit"
+                      className="ku-btn-primary"
+                      disabled={(siteAppearance.slides || []).length >= 6}
+                    >
+                      <Plus size={14} /> Add Slide
+                    </button>
+                  </div>
+                </form>
+
+                <div style={{ marginTop: "16px", display: "grid", gap: "8px" }}>
+                  {(siteAppearance.slides || []).map((s, idx) => (
+                    <div key={s.id} className="ku-borderless-row">
+                      <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                        <img
+                          src={s.url}
+                          alt={s.title || `Slide ${idx + 1}`}
+                          style={{ width: "56px", height: "38px", objectFit: "cover", borderRadius: "8px", flexShrink: 0 }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 700, fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {s.title || `Campus Slide ${idx + 1}`}
+                          </div>
+                          {s.caption && (
+                            <div style={{ fontSize: "11.5px", color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {s.caption}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const updated = await api.adminDeleteHomeSlide(s.id);
+                          setSiteAppearance(updated);
+                          showToast("Slide removed");
+                        }}
+                        className="ku-logout-btn-clean"
+                        title="Remove slide"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="ku-borderless-card" style={{ alignSelf: "start" }}>
+                <h2 style={{ margin: "0 0 8px", fontSize: "16px" }}>Message Retention Policy</h2>
+                <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "var(--text-muted)" }}>
+                  Configure how many days Messenger threads and archived records are retained before scheduled purge (7 to 3650 days).
+                </p>
+                <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+                  <input
+                    type="number"
+                    min={7}
+                    max={3650}
+                    className="ku-auth-input"
+                    value={retentionDays}
+                    onChange={(e) => setRetentionDays(e.target.value)}
+                    style={{ maxWidth: "150px" }}
+                  />
+                  <button
+                    type="button"
+                    className="ku-btn-primary"
+                    onClick={async () => {
+                      const res = await api.adminUpdateRetentionPolicy(Number(retentionDays));
+                      setRetentionDays(res.message_retention_days);
+                      showToast(`Retention policy set to ${res.message_retention_days} days`);
+                    }}
+                  >
+                    Save Policy
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === "escalations" && (
+            <div className="ku-borderless-card">
+              <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Moderator Escalations Queue</h2>
+              {[
+                { label: "Flagged AI Responses", kind: "ai_flag", items: escalations.ai_flags || [] },
+                { label: "Quiz Proctoring Alerts", kind: "proctoring", items: escalations.proctoring || [] },
+                { label: "Reported Messages", kind: "message_report", items: escalations.message_reports || [] },
+              ].map((sec) => (
+                <div key={sec.kind} style={{ marginBottom: "18px" }}>
+                  <h3 style={{ margin: "0 0 8px", fontSize: "14px", color: "var(--text-muted)" }}>
+                    {sec.label} ({sec.items.length})
+                  </h3>
+                  {sec.items.length === 0 ? (
+                    <p style={{ fontSize: "12.5px", color: "var(--text-muted)", margin: 0 }}>
+                      No pending escalations in this category.
+                    </p>
+                  ) : (
+                    <div style={{ display: "grid", gap: "8px" }}>
+                      {sec.items.map((it) => (
+                        <div key={`${sec.kind}-${it.id}`} className="ku-borderless-row">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontWeight: 700, fontSize: "13px" }}>
+                              {it.category} · @{it.reporter}
+                            </div>
+                            <div style={{ fontSize: "12.5px", color: "var(--text-main)", marginTop: "2px" }}>
+                              {it.summary}
+                            </div>
+                            {it.moderator_notes && (
+                              <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                                Moderator note: {it.moderator_notes}
+                              </div>
+                            )}
+                          </div>
+                          <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="ku-btn-primary"
+                              style={{ padding: "6px 10px", fontSize: "12px" }}
+                              onClick={async () => {
+                                await api.adminResolveEscalation({ kind: sec.kind, id: it.id, resolution: "CONFIRMED" });
+                                showToast("Escalation confirmed");
+                                loadTabData("escalations");
+                              }}
+                            >
+                              Confirm Violation
+                            </button>
+                            <button
+                              type="button"
+                              className="ku-nav-pill"
+                              style={{ padding: "6px 10px", fontSize: "12px" }}
+                              onClick={async () => {
+                                await api.adminResolveEscalation({ kind: sec.kind, id: it.id, resolution: "DISMISSED" });
+                                showToast("Escalation dismissed");
+                                loadTabData("escalations");
+                              }}
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1267,11 +1648,11 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
           <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
             <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
             <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
-              Sign out of the Admin Control Center?
+              Do you wish to log out of KUCONNECT?
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               <button type="button" onClick={() => setLogoutOpen(false)} className="ku-nav-pill">Cancel</button>
-              <button type="button" onClick={onLogoutConfirmed} className="ku-btn-primary">Log Out</button>
+              <button type="button" onClick={onLogoutConfirmed} className="ku-logout-btn-clean">Log Out</button>
             </div>
           </div>
         </div>

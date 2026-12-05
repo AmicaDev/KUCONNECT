@@ -1,9 +1,12 @@
 import React from "react";
 import {
+  BookOpen,
+  GraduationCap,
   LogOut,
   MessageSquare,
   Plus,
   Settings,
+  ShieldAlert,
   Trash2,
   X,
 } from "lucide-react";
@@ -23,6 +26,14 @@ export function AppSideNav({
   onDeleteChatSession,
 }) {
   const isClosed = navState === "closed";
+  const role = profile?.role;
+  const roleWorkspace = ["STAFF", "LECTURER", "TEACHER"].includes(role)
+    ? { path: "/studio", label: "Teaching Studio", icon: <GraduationCap size={16} /> }
+    : role === "KNOWLEDGE_ADMIN"
+    ? { path: "/knowledge", label: "Knowledge Studio", icon: <BookOpen size={16} /> }
+    : role === "MODERATOR"
+    ? { path: "/moderation", label: "Moderation Desk", icon: <ShieldAlert size={16} /> }
+    : null;
 
   return (
     <aside className={`ku-dash-sidenav ${isClosed ? "closed" : ""}`} aria-hidden={isClosed}>
@@ -78,7 +89,7 @@ export function AppSideNav({
             width: "100%",
             height: "38px",
             padding: "0 12px",
-            marginBottom: "14px",
+            marginBottom: roleWorkspace ? "8px" : "14px",
             flexShrink: 0,
             fontSize: "13px",
           }}
@@ -86,6 +97,28 @@ export function AppSideNav({
           <Plus size={16} />
           <span>New AI Enquiry</span>
         </button>
+
+        {roleWorkspace && (
+          <button
+            type="button"
+            onClick={() => onNavigate(roleWorkspace.path)}
+            title={roleWorkspace.label}
+            className="ku-borderless-row"
+            style={{
+              width: "100%",
+              marginBottom: "14px",
+              flexShrink: 0,
+              justifyContent: "flex-start",
+              gap: "8px",
+              fontSize: "13px",
+              fontWeight: 700,
+              color: "#4b6bfb",
+            }}
+          >
+            {roleWorkspace.icon}
+            <span>{roleWorkspace.label}</span>
+          </button>
+        )}
 
         {/* Recent Conversations */}
         <div style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1 }}>
@@ -147,13 +180,13 @@ export function AppSideNav({
         </div>
       </div>
 
-      {/* Bottom Profile, All Settings & Log Out */}
-      <div className="msg-sidenav-group" style={{ paddingTop: "10px", borderTop: "1px solid var(--border-color)", flexShrink: 0 }}>
+      {/* Bottom Profile, All Settings & Log Out (clean borderless) */}
+      <div className="msg-sidenav-group" style={{ paddingTop: "10px", flexShrink: 0 }}>
         <button
           type="button"
           onClick={() => onOpenSettings("theme")}
           title="All Settings"
-          className="msg-rail-btn"
+          className="ku-settings-nav-clean"
         >
           <Settings size={18} />
           <span className="msg-rail-label">All Settings</span>
@@ -163,7 +196,7 @@ export function AppSideNav({
           type="button"
           onClick={() => onNavigate("/profile")}
           title={profile?.display_name || "Profile"}
-          className="msg-rail-btn"
+          className="ku-settings-nav-clean"
         >
           <Avatar
             name={profile?.display_name || profile?.username || "Student"}
@@ -182,8 +215,8 @@ export function AppSideNav({
           type="button"
           onClick={onRequestLogout}
           title="Log Out"
-          className="msg-rail-btn"
-          style={{ color: "var(--danger)" }}
+          className="ku-logout-btn-clean"
+          style={{ width: "100%", justifyContent: "flex-start" }}
         >
           <LogOut size={18} />
           <span className="msg-rail-label">Log Out</span>

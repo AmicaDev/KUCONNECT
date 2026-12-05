@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   Bot,
+  GraduationCap,
   Home,
   LogOut,
   Menu,
   MessageSquare,
   MoreVertical,
+  ShieldAlert,
   Trophy,
   User,
   X,
@@ -36,9 +39,18 @@ import { AdminDashboard } from "./pages/AdminDashboard";
 import { AuthPage } from "./pages/AuthPage";
 import { ChatbotPage } from "./pages/ChatbotPage";
 import { HomePage } from "./pages/HomePage";
+import { KnowledgeAdminWorkspace } from "./pages/KnowledgeAdminWorkspace";
+import { ModeratorWorkspace } from "./pages/ModeratorWorkspace";
 import { ProfilePage } from "./pages/ProfilePage";
 import { QuizzesPage } from "./pages/QuizzesPage";
+import { StaffWorkspace } from "./pages/StaffWorkspace";
 import { playChime, speakText } from "./utils/audio";
+
+function getDefaultHomeRoute(role) {
+  if (role === "KNOWLEDGE_ADMIN") return "/knowledge";
+  if (role === "MODERATOR") return "/moderation";
+  return "/chatbot";
+}
 
 export function App() {
   const [route, setRoute] = useState(() => window.location.pathname || "/");
@@ -106,7 +118,10 @@ export function App() {
   // Theme application
   useEffect(() => {
     const root = document.documentElement;
-    const apply = (dark) => root.classList.toggle("dark", dark);
+    const apply = (dark) => {
+      root.classList.toggle("dark", dark);
+      root.setAttribute("data-theme", dark ? "dark" : "light");
+    };
     if (prefs.theme === "dark") {
       apply(true);
     } else if (prefs.theme === "light") {
@@ -127,14 +142,14 @@ export function App() {
         setAuthenticated(false);
         setProfile(null);
         setAuthChecked(true);
-        return;
+        return null;
       }
       setAuthenticated(true);
       const prof = await api.getProfile();
       setProfile(prof);
       setPrefs({ ...DEFAULT_PREFS, ...(prof.preferences || {}) });
       if (["ADMIN", "SUPERADMIN"].includes(prof?.role)) {
-        return;
+        return prof;
       }
       const threadList = await api.getThreads();
       setThreads(threadList);
@@ -161,8 +176,10 @@ export function App() {
         .getChatSessions()
         .then((data) => setChatSessions(Array.isArray(data) ? data : data?.results || []))
         .catch(() => {});
+      return prof;
     } catch {
       setAuthenticated(false);
+      return null;
     } finally {
       setAuthChecked(true);
     }
@@ -333,7 +350,7 @@ export function App() {
 
   if (route === "/login" || route === "/register" || route === "/verify-email") {
     if (authenticated && route !== "/verify-email") {
-      navigate("/chatbot");
+      navigate(getDefaultHomeRoute(profile?.role));
       return null;
     }
     return (
@@ -341,22 +358,22 @@ export function App() {
         initialTab={route === "/register" ? "signup" : "login"}
         onNavigate={navigate}
         onAuthSuccess={async () => {
-          await loadBootstrap();
-          navigate("/chatbot");
+          const prof = await loadBootstrap();
+          navigate(getDefaultHomeRoute(prof?.role));
         }}
       />
     );
   }
 
-  // Protected Routes: Chatbot, Messenger, Quizzes, Profile, Admin
+  // Protected Routes: Chatbot, Messenger, Quizzes, Profile, Role Studios, Admin
   if (!authenticated) {
     return (
       <AuthPage
         initialTab="login"
         onNavigate={navigate}
         onAuthSuccess={async () => {
-          await loadBootstrap();
-          navigate(route || "/chatbot");
+          const prof = await loadBootstrap();
+          navigate(route && route !== "/" ? route : getDefaultHomeRoute(prof?.role));
         }}
       />
     );
@@ -743,11 +760,11 @@ export function App() {
             <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
               <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
               <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
-                Are you sure you want to log out? You will need to sign back in to access your study groups and messages.
+                Do you wish to log out of KUCONNECT?
               </p>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
                 <button type="button" onClick={() => setLogoutModalOpen(false)} className="ku-nav-pill">Cancel</button>
-                <button type="button" onClick={handleLogoutConfirmed} className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Log Out</button>
+                <button type="button" onClick={handleLogoutConfirmed} className="ku-logout-btn-clean">Log Out</button>
               </div>
             </div>
           </div>
@@ -843,10 +860,25 @@ export function App() {
             </button>
 
             {topMenuOpen && (
-              <div className="msg-popover" style={{ right: 0, top: "38px", width: "200px" }}>
+              <div className="msg-popover" style={{ right: 0, top: "38px", width: "210px" }}>
                 <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/"); }} className="msg-popover-item">
                   <Home size={15} /> Home
                 </button>
+                {["STAFF", "LECTURER", "TEACHER"].includes(profile?.role) && (
+                  <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/studio"); }} className="msg-popover-item">
+                    <GraduationCap size={15} /> Teaching Studio
+                  </button>
+                )}
+                {profile?.role === "KNOWLEDGE_ADMIN" && (
+                  <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/knowledge"); }} className="msg-popover-item">
+                    <BookOpen size={15} /> Knowledge Studio
+                  </button>
+                )}
+                {profile?.role === "MODERATOR" && (
+                  <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/moderation"); }} className="msg-popover-item">
+                    <ShieldAlert size={15} /> Moderation Desk
+                  </button>
+                )}
                 <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/chatbot"); }} className="msg-popover-item">
                   <Bot size={15} /> AI Chatbot
                 </button>
@@ -859,7 +891,6 @@ export function App() {
                 <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/profile"); }} className="msg-popover-item">
                   <User size={15} /> Profile &amp; Settings
                 </button>
-                <div style={{ borderTop: "1px solid var(--border-color)", margin: "4px 0" }} />
                 <button type="button" onClick={() => { setTopMenuOpen(false); setLogoutModalOpen(true); }} className="msg-popover-item danger">
                   <LogOut size={15} /> Log Out
                 </button>
@@ -882,7 +913,13 @@ export function App() {
           </div>
         )}
 
-        {route === "/quizzes" ? (
+        {route === "/studio" && ["STAFF", "LECTURER", "TEACHER"].includes(profile?.role) ? (
+          <StaffWorkspace profile={profile} onNavigate={navigate} />
+        ) : route === "/knowledge" && profile?.role === "KNOWLEDGE_ADMIN" ? (
+          <KnowledgeAdminWorkspace profile={profile} onNavigate={navigate} />
+        ) : route === "/moderation" && profile?.role === "MODERATOR" ? (
+          <ModeratorWorkspace profile={profile} onNavigate={navigate} />
+        ) : route === "/quizzes" ? (
           <QuizzesPage profile={profile} />
         ) : route === "/profile" ? (
           <ProfilePage
@@ -933,11 +970,11 @@ export function App() {
           <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
             <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
             <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
-              Are you sure you want to log out?
+              Do you wish to log out of KUCONNECT?
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               <button type="button" onClick={() => setLogoutModalOpen(false)} className="ku-nav-pill">Cancel</button>
-              <button type="button" onClick={handleLogoutConfirmed} className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Log Out</button>
+              <button type="button" onClick={handleLogoutConfirmed} className="ku-logout-btn-clean">Log Out</button>
             </div>
           </div>
         </div>

@@ -22,6 +22,17 @@ class MessageThread(models.Model):
         related_name="created_message_threads",
     )
     participants = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="message_threads")
+    course = models.ForeignKey(
+        "quizzes.Course", null=True, blank=True, on_delete=models.SET_NULL, related_name="class_channels"
+    )
+    institution_type = models.CharField(
+        max_length=20,
+        choices=[("UNIVERSITY", "University"), ("SECONDARY", "Secondary School")],
+        default="UNIVERSITY",
+        db_index=True,
+    )
+    is_locked = models.BooleanField(default=False)
+    is_readonly_announcements = models.BooleanField(default=False)
     is_deleted = models.BooleanField(default=False, db_index=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
     deleted_by = models.ForeignKey(
@@ -158,3 +169,36 @@ class ThreadReadState(models.Model):
 
     def __str__(self):
         return f"{self.user.username} read thread {self.thread_id}"
+
+
+class MessageReport(models.Model):
+    """Reported peer message for Moderator Trust & Safety review."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending Review"
+        RESOLVED = "RESOLVED", "Resolved"
+        DISMISSED = "DISMISSED", "Dismissed"
+        ESCALATED = "ESCALATED", "Escalated to Super Admin"
+
+    message = models.ForeignKey(DirectMessage, on_delete=models.CASCADE, related_name="reports")
+    reporter = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="filed_message_reports"
+    )
+    reported_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="message_reports_received"
+    )
+    reason = models.CharField(max_length=80, default="INAPPROPRIATE")
+    details = models.TextField(blank=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    moderator_notes = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="reviewed_message_reports"
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"MsgReport #{self.id} [{self.status}]"

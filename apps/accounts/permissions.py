@@ -47,6 +47,10 @@ class IsStaffRole(HasRole):
     allowed_roles = roles.STAFF_ROLES
 
 
+class IsTeachingStaff(HasRole):
+    allowed_roles = roles.TEACHING_STAFF_ROLES
+
+
 class IsStudentRole(HasRole):
     allowed_roles = frozenset({roles.STUDENT})
 

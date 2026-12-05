@@ -324,6 +324,20 @@ class UploadedDocument(models.Model):
     file_size_bytes = models.PositiveIntegerField(default=0)
     content_type = models.CharField(max_length=100, default="text/plain")
     status = models.CharField(max_length=20, choices=DocStatus.choices, default=DocStatus.PENDING)
+    is_archived = models.BooleanField(default=False, db_index=True)
+    institution_type = models.CharField(
+        max_length=20,
+        choices=[("UNIVERSITY", "University"), ("SECONDARY", "Secondary School")],
+        default="UNIVERSITY",
+        db_index=True,
+    )
+    course = models.ForeignKey(
+        "quizzes.Course",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="lecture_documents",
+    )
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="uploaded_documents"
     )

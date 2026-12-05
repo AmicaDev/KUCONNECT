@@ -27,6 +27,7 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
   const [email, setEmail] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [regType, setRegType] = useState("");
+  const [institutionType, setInstitutionType] = useState("UNIVERSITY");
   const [educationLevel, setEducationLevel] = useState("Undergraduate (Bachelor's)");
   const [universityChoice, setUniversityChoice] = useState("Kampala University");
   const [customUniversity, setCustomUniversity] = useState("");
@@ -168,6 +169,7 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
         skipped_onboarding: skipped,
       };
       if (!skipped) {
+        payload.institution_type = institutionType;
         payload.education_level = chosenRole === "STUDENT" ? educationLevel : "";
         payload.university = finalUni;
         if (universityChoice === "Kampala University") {
@@ -712,6 +714,21 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
 
                   {signupStep === 3 && (
                     <div style={{ marginBottom: "10px" }}>
+                      {(regType === "TEACHER" || regType === "LECTURER" || regType === "STUDENT") && (
+                        <div className="auth-field">
+                          <label>Institution Level (University or Secondary)</label>
+                          <select
+                            value={institutionType}
+                            onChange={(e) => setInstitutionType(e.target.value)}
+                            className="msg-field-input"
+                            style={{ background: "#f8fafc", color: "#0f172a" }}
+                          >
+                            <option value="UNIVERSITY">University</option>
+                            <option value="SECONDARY">Secondary School</option>
+                          </select>
+                        </div>
+                      )}
+
                       {regType === "STUDENT" && (
                         <div className="auth-field">
                           <label>Education Level</label>

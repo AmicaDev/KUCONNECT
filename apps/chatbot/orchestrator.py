@@ -38,7 +38,13 @@ _CS_KEYWORDS = re.compile(
     r"\b(python|javascript|js|java|vb\.?net|visual\s+basic|sql|mysql|postgres|postgresql|sqlite|database|"
     r"query|select\s+from|join|primary\s+key|foreign\s+key|normali[sz]ation|1nf|2nf|3nf|crud|table|"
     r"loop|for\s+loop|while\s+loop|if\s+else|function|method|class|object|array|list|dict|dictionary|"
-    r"hashmap|string|variable|recursion|algorithm|binary\s+search|sort|sorting|stack|queue|code|syntax|program|debug)\b",
+    r"hashmap|string|variable|recursion|algorithm|binary\s+search|sort|sorting|stack|queue|code|syntax|program|debug|"
+    r"html|css|react|api|http|json|oop|inheritance|polymorphism|erd|schema)\b",
+    re.I,
+)
+_ACADEMIC_GENERAL_KEYWORDS = re.compile(
+    r"\b(explain|what\s+is|define|how\s+does|example|compare|difference\s+between|write\s+a|solve|"
+    r"calculate|math|algebra|calculus|statistics|physics|chemistry|biology|secondary|olevel|alevel|study\s+tips)\b",
     re.I,
 )
 CONTEXT_WEIGHT = 0.4
@@ -47,6 +53,118 @@ MAX_SOURCES = 3
 
 def is_cs_fundamental_query(text: str) -> bool:
     return bool(_CS_KEYWORDS.search(text or ""))
+
+
+def _is_general_academic_query(text: str) -> bool:
+    low = (text or "").lower()
+    if any(ku in low for ku in ("kampala university", "ggaba", "luwero", "jinja", "masaka", "mutundwe", "tuition", "bursar")):
+        return False
+    return is_cs_fundamental_query(text) or bool(_ACADEMIC_GENERAL_KEYWORDS.search(text or ""))
+
+
+def _search_rag_documents(terms: list, limit: int = 2) -> list[dict]:
+    """Search non-archived indexed RAG documents (UploadedDocument) when KB records miss."""
+    from apps.knowledge_base.models import UploadedDocument
+
+    keywords = [t for t, _ in terms if len(t) >= 3][:6]
+    if not keywords:
+        return []
+    docs = UploadedDocument.objects.filter(
+        status=UploadedDocument.DocStatus.PROCESSED,
+        is_archived=False,
+    ).order_by("-updated_at")[:25]
+    scored = []
+    for doc in docs:
+        hay = f"{doc.title}\n{doc.extracted_text}".lower()
+        hits = sum(1 for kw in keywords if kw.lower() in hay)
+        if hits > 0:
+            scored.append((hits, doc))
+    scored.sort(key=lambda row: row[0], reverse=True)
+    return [
+        {
+            "title": d.title,
+            "kind": "rag_document",
+            "id": d.id,
+            "source_name": f"Indexed Document: {d.title}",
+            "department": d.course.name if d.course else "Knowledge Base",
+            "text": d.extracted_text[:2800],
+        }
+        for _, d in scored[:limit]
+    ]
+
+
+def _builtin_tutor_fallback(text: str) -> str:
+    low = (text or "").lower()
+    if "python" in low:
+        return (
+            "Here is a clean Python fundamental example:\n\n"
+            "```python\n"
+            "def is_even(number):\n"
+            "    return number % 2 == 0\n\n"
+            "for n in range(1, 6):\n"
+            "    print(n, 'Even' if is_even(n) else 'Odd')\n"
+            "```\n\n"
+            "Key idea: break the task into a small function with clear inputs and return values."
+        )
+    if "sql" in low or "database" in low or "select" in low or "join" in low:
+        return (
+            "Here is the fundamental SQL pattern:\n\n"
+            "```sql\n"
+            "SELECT s.student_number, s.full_name, c.course_code\n"
+            "FROM students s\n"
+            "INNER JOIN enrollments e ON e.student_id = s.id\n"
+            "INNER JOIN courses c ON c.id = e.course_id\n"
+            "WHERE c.course_code = 'BCS'\n"
+            "ORDER BY s.full_name ASC;\n"
+            "```\n\n"
+            "Key idea: `SELECT` chooses columns, `JOIN` connects primary/foreign keys, `WHERE` filters rows."
+        )
+    if "java" in low and "javascript" not in low:
+        return (
+            "Java fundamental example (method + loop):\n\n"
+            "```java\n"
+            "public class Demo {\n"
+            "    public static int sumTo(int n) {\n"
+            "        int total = 0;\n"
+            "        for (int i = 1; i <= n; i++) total += i;\n"
+            "        return total;\n"
+            "    }\n"
+            "    public static void main(String[] args) {\n"
+            "        System.out.println(sumTo(5));\n"
+            "    }\n"
+            "}\n"
+            "```"
+        )
+    if "javascript" in low or re.search(r"\bjs\b", low):
+        return (
+            "JavaScript fundamental example:\n\n"
+            "```javascript\n"
+            "function sumNumbers(items) {\n"
+            "  let total = 0;\n"
+            "  for (const x of items) total += x;\n"
+            "  return total;\n"
+            "}\n"
+            "console.log(sumNumbers([2, 4, 6])); // 12\n"
+            "```"
+        )
+    if "vb" in low or "visual basic" in low:
+        return (
+            "VB.NET Console fundamental example:\n\n"
+            "```vb\n"
+            "Module Module1\n"
+            "    Sub Main()\n"
+            "        For i As Integer = 1 To 5\n"
+            "            Console.WriteLine(\"Item \" & i)\n"
+            "        Next\n"
+            "    End Sub\n"
+            "End Module\n"
+            "```"
+        )
+    return (
+        "Here is a structured guide for your question:\n"
+        "1. Break the problem into Inputs, Processing rules, and Expected Output.\n"
+        "2. Check official Kampala University notes or ask a specific question about Python, JavaScript, Java, VB.NET, SQL/Databases, or KU programmes, fees, and campuses."
+    )
 
 
 # ------------------------------------------------------------------ provider selection
@@ -195,7 +313,29 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
         hits = search_public(query, language="en", limit=4)
         used_language = "en" if hits else lang
     if not hits:
-        if is_cs_fundamental_query(text):
+        rag_docs = _search_rag_documents(terms)
+        if rag_docs:
+            provider = get_provider(cfg)
+            snippet = extract_text(rag_docs[0]["text"], limit=900)
+            refs = [{"kind": "rag_document", "title": rag_docs[0]["title"], "source_name": rag_docs[0]["source_name"], "department": rag_docs[0]["department"], "category": "rag"}]
+            if not isinstance(provider, FallbackProvider):
+                try:
+                    resp = provider.generate_response(
+                        [{"role": "user", "content": text}],
+                        {
+                            "system_prompt": cfg.system_prompt or DEFAULT_SYSTEM_PROMPT,
+                            "sources": rag_docs,
+                            "language": lang,
+                            "temperature": cfg.temperature,
+                            "max_tokens": cfg.max_response_tokens,
+                        },
+                    )
+                    _log_call(provider, session, ok=True, response=resp)
+                    return Reply(resp.text, intent=ENQUIRY, band="high", score=0.9, grounded=True, sources=refs, topic=rag_docs[0]["title"][:200], provider=provider.name, language=lang, meta={"rag_doc": True})
+                except ProviderError as exc:
+                    _log_call(provider, session, ok=False, error_kind=exc.kind)
+            return Reply(snippet, intent=ENQUIRY, band="medium", score=0.7, grounded=True, sources=refs, topic=rag_docs[0]["title"][:200], provider="fallback", language=lang, meta={"rag_doc": True})
+        if _is_general_academic_query(text):
             return _answer_cs_tutor(session, user_message, text, lang, cfg)
         return _fallback_reply(lang, cfg, meta={"retrieved": 0})
 
@@ -212,7 +352,7 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
     meta = {"followup": followup, "retrieved": len(hits)}
 
     if band == "very_low":
-        if is_cs_fundamental_query(text):
+        if _is_general_academic_query(text):
             return _answer_cs_tutor(session, user_message, text, lang, cfg)
         return _fallback_reply(lang, cfg, score=top_score, meta=meta)
     if band == "low":  # do not guess: show related verified topics and ask for more detail
@@ -280,11 +420,15 @@ def _answer_cs_tutor(session, user_message, text, lang, cfg) -> Reply:
     provider = get_provider(cfg)
     if isinstance(provider, FallbackProvider):
         return Reply(
-            "The AI coding tutor is currently offline. Please ensure an AI provider key is active.",
+            _builtin_tutor_fallback(text),
             intent=ENQUIRY,
-            band="low",
+            band="high",
+            score=0.9,
+            grounded=True,
+            topic="Academic & CS Tutor",
+            provider="fallback",
             language=lang,
-            meta={"cs_tutor": True, "provider_offline": True},
+            meta={"cs_tutor": True, "built_in_tutor": True},
         )
     history = _history(session, user_message, cfg.history_turns)
     context = {
@@ -303,7 +447,17 @@ def _answer_cs_tutor(session, user_message, text, lang, cfg) -> Reply:
         response = provider.generate_response(messages, context)
     except ProviderError as exc:
         _log_call(provider, session, ok=False, error_kind=exc.kind, started=started)
-        return Reply(canned.OUTAGE[lang], intent=ENQUIRY, band="low", escalation=True, language=lang, meta={"cs_tutor": True, "provider_error": exc.kind})
+        return Reply(
+            _builtin_tutor_fallback(text),
+            intent=ENQUIRY,
+            band="medium",
+            score=0.8,
+            grounded=True,
+            topic="Academic & CS Tutor",
+            provider="fallback",
+            language=lang,
+            meta={"cs_tutor": True, "provider_error": exc.kind, "built_in_tutor": True},
+        )
     _log_call(provider, session, ok=True, response=response, started=started)
     answer_text = response.text
     if not injection.output_is_safe(answer_text, CS_TUTOR_SYSTEM_PROMPT):

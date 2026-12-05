@@ -451,3 +451,173 @@ class CommunityContributionViewSet(viewsets.ModelViewSet):
         return ok({"status": item.status}, "Contribution rejected")
 
 
+def _serialize_rag_doc(doc):
+    return {
+        "id": doc.id,
+        "public_id": str(doc.public_id),
+        "title": doc.title,
+        "status": doc.status,
+        "is_archived": doc.is_archived,
+        "institution_type": doc.institution_type,
+        "course_id": doc.course_id,
+        "course_code": doc.course.code if doc.course else "",
+        "chunk_count": doc.chunk_count,
+        "file_size_bytes": doc.file_size_bytes,
+        "content_type": doc.content_type,
+        "uploaded_by": doc.uploaded_by.username if doc.uploaded_by else "",
+        "excerpt": (doc.extracted_text or "")[:360],
+        "created_at": doc.created_at,
+        "updated_at": doc.updated_at,
+    }
+
+
+class RagDocumentManageView(APIView):
+    permission_classes = [IsKnowledgeManager]
+
+    def get_parsers(self):
+        from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+        return [MultiPartParser(), FormParser(), JSONParser()]
+
+    def get(self, request):
+        from .models import UploadedDocument
+
+        qs = UploadedDocument.objects.select_related("course", "uploaded_by").all()
+        archived = request.query_params.get("archived")
+        if archived in ("0", "false"):
+            qs = qs.filter(is_archived=False)
+        elif archived in ("1", "true"):
+            qs = qs.filter(is_archived=True)
+        return ok([_serialize_rag_doc(d) for d in qs[:80]])
+
+    def post(self, request):
+        from .models import UploadedDocument
+
+        title = (request.data.get("title") or "").strip()[:200]
+        raw_text = (request.data.get("extracted_text") or request.data.get("content") or "").strip()
+        inst_type = (request.data.get("institution_type") or "UNIVERSITY").strip().upper()
+        if inst_type not in ("UNIVERSITY", "SECONDARY"):
+            inst_type = "UNIVERSITY"
+        course_id = request.data.get("course_id") or None
+        file_obj = request.FILES.get("file")
+
+        if file_obj and not raw_text:
+            try:
+                raw_bytes = file_obj.read()
+                raw_text = raw_bytes.decode("utf-8", errors="ignore").strip()
+                file_obj.seek(0)
+            except Exception:
+                raw_text = ""
+            if not title:
+                title = file_obj.name[:200]
+
+        if not title:
+            return Response({"success": False, "message": "Document title is required."}, status=400)
+        if not raw_text and not file_obj:
+            return Response({"success": False, "message": "Provide document text or upload a file."}, status=400)
+
+        text_len = len(raw_text)
+        chunk_count = max(1, (text_len // 450) + (1 if text_len % 450 else 0)) if raw_text else 1
+        doc = UploadedDocument.objects.create(
+            title=title,
+            file=file_obj,
+            extracted_text=raw_text,
+            chunk_count=chunk_count,
+            file_size_bytes=file_obj.size if file_obj else len(raw_text.encode("utf-8")),
+            content_type=getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain",
+            status=UploadedDocument.DocStatus.PROCESSED,
+            institution_type=inst_type,
+            course_id=course_id,
+            uploaded_by=request.user,
+        )
+        return ok(_serialize_rag_doc(doc), "RAG document uploaded and indexed", status=201)
+
+    def patch(self, request, pk):
+        from .models import UploadedDocument
+
+        doc = generics.get_object_or_404(UploadedDocument, pk=pk)
+        if "title" in request.data and str(request.data["title"]).strip():
+            doc.title = str(request.data["title"]).strip()[:200]
+        if "extracted_text" in request.data or "content" in request.data:
+            txt = (request.data.get("extracted_text") or request.data.get("content") or "").strip()
+            doc.extracted_text = txt
+            doc.chunk_count = max(1, (len(txt) // 450) + 1) if txt else 0
+            doc.status = UploadedDocument.DocStatus.PROCESSED
+        if "is_archived" in request.data:
+            doc.is_archived = bool(request.data["is_archived"])
+        if request.data.get("action") == "reindex":
+            doc.chunk_count = max(1, (len(doc.extracted_text or "") // 450) + 1)
+            doc.status = UploadedDocument.DocStatus.PROCESSED
+            doc.is_archived = False
+        doc.save()
+        return ok(_serialize_rag_doc(doc), "RAG document updated")
+
+    def delete(self, request, pk):
+        from .models import UploadedDocument
+
+        doc = generics.get_object_or_404(UploadedDocument, pk=pk)
+        doc.is_archived = True
+        doc.save(update_fields=["is_archived", "updated_at"])
+        return ok(_serialize_rag_doc(doc), "RAG document archived")
+
+
+class RagGenerateQuizBankView(APIView):
+    permission_classes = [IsKnowledgeManager]
+
+    def post(self, request, pk):
+        import re
+        from django.utils import timezone
+        from apps.quizzes.models import Quiz, QuizQuestion
+        from .models import UploadedDocument
+
+        doc = generics.get_object_or_404(UploadedDocument, pk=pk)
+        raw = (doc.extracted_text or doc.title).strip()
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", raw) if len(s.strip()) >= 20]
+        if not sentences:
+            sentences = [doc.title]
+
+        q_items = []
+        for idx in range(5):
+            fact = sentences[idx % len(sentences)][:220]
+            q_items.append(
+                {
+                    "question_text": f"[RAG: {doc.title}] Which statement matches this indexed document excerpt: \"{fact[:110]}...\"?",
+                    "options": [
+                        fact[:120],
+                        "Unverified rumor contradicting the uploaded document",
+                        "Deprecated rule from an archived external memo",
+                        "None of the documented guidelines apply",
+                    ],
+                    "correct_index": 0,
+                    "explanation": f"Grounded directly in indexed RAG document '{doc.title}': {fact}",
+                }
+            )
+
+        quiz = Quiz.objects.create(
+            title=f"AI Question Bank: {doc.title[:120]}",
+            course_code=(doc.course.code if doc.course else "RAG")[:32],
+            department=doc.course.department.name if doc.course else "Knowledge Base",
+            course=doc.course,
+            campus="Kampala University",
+            difficulty="INTERMEDIATE",
+            description=f"AI-generated question bank from RAG document '{doc.title}'.",
+            is_ai_generated=True,
+            quiz_date=timezone.localdate(),
+            created_by=request.user,
+            review_status="PENDING_REVIEW",
+            is_active=True,
+        )
+        for i, item in enumerate(q_items, start=1):
+            QuizQuestion.objects.create(quiz=quiz, order=i, **item)
+
+        return ok(
+            {
+                "quiz_id": quiz.id,
+                "title": quiz.title,
+                "review_status": quiz.review_status,
+                "question_count": quiz.questions.count(),
+            },
+            "AI question bank generated and queued for Knowledge review",
+            status=201,
+        )
+
+

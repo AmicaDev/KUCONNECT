@@ -101,8 +101,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ confirm }),
     }),
-  getDirectory: (q = "", filter = "all") =>
-    request(`/api/v1/auth/directory/?q=${encodeURIComponent(q)}&filter=${filter}`),
+  getDirectory: (q = "", filter = "all", institution_type = "") =>
+    request(
+      `/api/v1/auth/directory/?q=${encodeURIComponent(q)}&filter=${filter}${
+        institution_type ? `&institution_type=${encodeURIComponent(institution_type)}` : ""
+      }`
+    ),
   getBlocked: () => request("/api/v1/auth/blocked/"),
   blockUser: (username) =>
     request("/api/v1/auth/block/", { method: "POST", body: JSON.stringify({ username }) }),
@@ -177,7 +181,12 @@ export const api = {
     }),
 
   // Departments & Admin Quizzes
-  getDepartments: () => request("/api/v1/quizzes/departments/").then(asList),
+  getDepartments: (institution_type = "") =>
+    request(
+      `/api/v1/quizzes/departments/${
+        institution_type ? `?institution_type=${encodeURIComponent(institution_type)}` : ""
+      }`
+    ).then(asList),
   adminGetDepartments: () => request("/api/v1/quizzes/admin/departments/"),
   adminCreateDepartment: (payload) =>
     request("/api/v1/quizzes/admin/departments/", { method: "POST", body: JSON.stringify(payload) }),
@@ -219,7 +228,12 @@ export const api = {
     request("/api/v1/feedback/", { method: "POST", body: JSON.stringify({ message_id, rating }) }),
 
   // Departments, Courses, Course Units & AI Daily Quizzes
-  getQuizCatalog: () => request("/api/v1/quizzes/catalog/"),
+  getQuizCatalog: (institution_type = "") =>
+    request(
+      `/api/v1/quizzes/catalog/${
+        institution_type ? `?institution_type=${encodeURIComponent(institution_type)}` : ""
+      }`
+    ),
   generateDailyQuiz: (payload = {}) =>
     request("/api/v1/quizzes/daily/generate/", { method: "POST", body: JSON.stringify(payload) }),
   getQuizzes: (campus = "all", extra = {}) => {
@@ -228,14 +242,15 @@ export const api = {
     if (extra.department) params.set("department", extra.department);
     if (extra.course_id) params.set("course_id", extra.course_id);
     if (extra.course_unit_id) params.set("course_unit_id", extra.course_unit_id);
+    if (extra.institution_type) params.set("institution_type", extra.institution_type);
     if (extra.daily) params.set("daily", "1");
     return request(`/api/v1/quizzes/?${params.toString()}`);
   },
   getQuizDetail: (id) => request(`/api/v1/quizzes/${id}/`),
-  submitQuiz: (id, answers, campus) =>
+  submitQuiz: (id, answers, campus, extra = {}) =>
     request(`/api/v1/quizzes/${id}/submit/`, {
       method: "POST",
-      body: JSON.stringify({ answers, campus }),
+      body: JSON.stringify({ answers, campus, ...extra }),
     }),
   getMyQuizAttempts: () => request("/api/v1/quizzes/my-attempts/"),
   getQuizLeaderboard: () => request("/api/v1/quizzes/leaderboard/"),
@@ -322,4 +337,144 @@ export const api = {
   adminSendNotification: (payload) =>
     request("/api/v1/notifications/admin/send/", { method: "POST", body: JSON.stringify(payload) }),
   adminGetSentAlerts: () => request("/api/v1/notifications/admin/sent/"),
+
+  // Site Appearance & Home Page 6-Image Slideshow + Super Admin Policy/Escalations
+  getSiteAppearance: () => request("/api/v1/site-appearance/"),
+  adminUpdateSiteAppearance: (payload) =>
+    request("/api/v1/site-appearance/", { method: "PATCH", body: JSON.stringify(payload) }),
+  adminAddHomeSlide: (payload) => {
+    if (payload.image instanceof File) {
+      const fd = new FormData();
+      fd.append("image", payload.image);
+      if (payload.title) fd.append("title", payload.title);
+      if (payload.caption) fd.append("caption", payload.caption);
+      if (payload.order) fd.append("order", String(payload.order));
+      return request("/api/v1/site-appearance/slides/", { method: "POST", body: fd });
+    }
+    return request("/api/v1/site-appearance/slides/", { method: "POST", body: JSON.stringify(payload) });
+  },
+  adminDeleteHomeSlide: (id) =>
+    request(`/api/v1/site-appearance/slides/${id}/`, { method: "DELETE" }),
+  adminCreateUser: (payload) =>
+    request("/api/v1/auth/users/create/", { method: "POST", body: JSON.stringify(payload) }),
+  adminGetRetentionPolicy: () => request("/api/v1/admin/retention-policy/"),
+  adminUpdateRetentionPolicy: (message_retention_days) =>
+    request("/api/v1/admin/retention-policy/", {
+      method: "PATCH",
+      body: JSON.stringify({ message_retention_days }),
+    }),
+  adminGetEscalations: () => request("/api/v1/admin/escalations/"),
+  adminResolveEscalation: (payload) =>
+    request("/api/v1/admin/escalations/", { method: "PATCH", body: JSON.stringify(payload) }),
+
+  // Knowledge Admin Workspace APIs
+  knowledgeGetRagDocs: (archived = "") =>
+    request(`/api/v1/knowledge/rag-documents/${archived !== "" ? `?archived=${archived}` : ""}`),
+  knowledgeUploadRagDoc: (payload) => {
+    if (payload.file instanceof File) {
+      const fd = new FormData();
+      fd.append("file", payload.file);
+      if (payload.title) fd.append("title", payload.title);
+      if (payload.extracted_text) fd.append("extracted_text", payload.extracted_text);
+      if (payload.institution_type) fd.append("institution_type", payload.institution_type);
+      return request("/api/v1/knowledge/rag-documents/", { method: "POST", body: fd });
+    }
+    return request("/api/v1/knowledge/rag-documents/", { method: "POST", body: JSON.stringify(payload) });
+  },
+  knowledgeUpdateRagDoc: (id, payload) =>
+    request(`/api/v1/knowledge/rag-documents/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  knowledgeArchiveRagDoc: (id) =>
+    request(`/api/v1/knowledge/rag-documents/${id}/`, { method: "DELETE" }),
+  knowledgeGenerateQuizBank: (docId) =>
+    request(`/api/v1/knowledge/rag-documents/${docId}/generate-quiz-bank/`, { method: "POST" }),
+  knowledgeGetQuestionBank: () => request("/api/v1/quizzes/knowledge/review-bank/"),
+  knowledgeReviewQuestionBank: (id, review_status) =>
+    request(`/api/v1/quizzes/knowledge/review-bank/${id}/`, {
+      method: "PATCH",
+      body: JSON.stringify({ review_status }),
+    }),
+  knowledgeGetAiConfig: () => request("/api/v1/chatbot/knowledge/ai-config/"),
+  knowledgeUpdateAiConfig: (payload) =>
+    request("/api/v1/chatbot/knowledge/ai-config/", { method: "PATCH", body: JSON.stringify(payload) }),
+  knowledgeGetTelemetry: () => request("/api/v1/chatbot/knowledge/telemetry/"),
+
+  // Staff (Lecturers & Teachers) Workspace APIs
+  staffGetCourses: (institution_type = "") =>
+    request(
+      `/api/v1/quizzes/staff/courses/${
+        institution_type ? `?institution_type=${encodeURIComponent(institution_type)}` : ""
+      }`
+    ),
+  staffCreateCourse: (payload) =>
+    request("/api/v1/quizzes/staff/courses/", { method: "POST", body: JSON.stringify(payload) }),
+  staffGetCourseRoster: (courseId) => request(`/api/v1/quizzes/staff/courses/${courseId}/roster/`),
+  staffAddStudentToRoster: (courseId, username) =>
+    request(`/api/v1/quizzes/staff/courses/${courseId}/roster/`, {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    }),
+  staffRemoveStudentFromRoster: (courseId, username) =>
+    request(`/api/v1/quizzes/staff/courses/${courseId}/roster/?username=${encodeURIComponent(username)}`, {
+      method: "DELETE",
+    }),
+  staffGetCourseNotes: (courseId) => request(`/api/v1/quizzes/staff/courses/${courseId}/notes/`),
+  staffUploadCourseNote: (courseId, payload) => {
+    if (payload.file instanceof File) {
+      const fd = new FormData();
+      fd.append("file", payload.file);
+      if (payload.title) fd.append("title", payload.title);
+      if (payload.content) fd.append("content", payload.content);
+      return request(`/api/v1/quizzes/staff/courses/${courseId}/notes/`, { method: "POST", body: fd });
+    }
+    return request(`/api/v1/quizzes/staff/courses/${courseId}/notes/`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  staffGetCourseStruggles: (courseId) => request(`/api/v1/quizzes/staff/courses/${courseId}/struggles/`),
+  staffGetQuizzes: (institution_type = "") =>
+    request(
+      `/api/v1/quizzes/staff/quizzes/${
+        institution_type ? `?institution_type=${encodeURIComponent(institution_type)}` : ""
+      }`
+    ),
+  staffCreateQuiz: (payload) =>
+    request("/api/v1/quizzes/staff/quizzes/", { method: "POST", body: JSON.stringify(payload) }),
+  staffUpdateQuiz: (id, payload) =>
+    request(`/api/v1/quizzes/staff/quizzes/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  staffCreateClassChannel: (payload) =>
+    request("/api/v1/messages/staff/class-channels/", { method: "POST", body: JSON.stringify(payload) }),
+
+  // Moderator & Student Flag / Report APIs
+  flagAiResponse: (message_public_id, category = "HALLUCINATION", details = "") =>
+    request("/api/v1/chatbot/flags/", {
+      method: "POST",
+      body: JSON.stringify({ message_public_id, category, details }),
+    }),
+  reportMessage: (messageId, reason = "INAPPROPRIATE", details = "") =>
+    request(`/api/v1/messages/messages/${messageId}/report/`, {
+      method: "POST",
+      body: JSON.stringify({ reason, details }),
+    }),
+  modGetAiFlags: () => request("/api/v1/chatbot/moderation/flags/"),
+  modUpdateAiFlag: (id, payload) =>
+    request(`/api/v1/chatbot/moderation/flags/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  modGetProctoring: (status = "") =>
+    request(`/api/v1/quizzes/moderation/proctoring/${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  modUpdateProctoring: (id, payload) =>
+    request(`/api/v1/quizzes/moderation/proctoring/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  modGetMessageReports: () => request("/api/v1/messages/moderation/reports/"),
+  modUpdateMessageReport: (id, payload) =>
+    request(`/api/v1/messages/moderation/reports/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  modThreadAction: (threadId, action) =>
+    request(`/api/v1/messages/moderation/threads/${threadId}/action/`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }),
+  modUserAction: (userId, action, hours = 24, reason = "") =>
+    request(`/api/v1/auth/moderation/users/${userId}/action/`, {
+      method: "POST",
+      body: JSON.stringify({ action, hours, reason }),
+    }),
+  modGetAuditLogs: () => request("/api/v1/auth/moderation/audit-logs/"),
 };

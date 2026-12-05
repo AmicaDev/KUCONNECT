@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Award, CheckCircle2, Clock, Code2, Sparkles, XCircle } from "lucide-react";
 import { api } from "../api";
 
@@ -6,7 +6,10 @@ const CAMPUSES = ["All", "Ggaba", "Luwero", "Jinja", "Masaka", "Mutundwe", "Kamp
 
 export function QuizzesPage({ profile }) {
   const [campus, setCampus] = useState("All");
+  const [institutionType, setInstitutionType] = useState("");
   const [dailyOnly, setDailyOnly] = useState(false);
+  const [tabSwitches, setTabSwitches] = useState(0);
+  const quizStartRef = useRef(0);
   const [catalog, setCatalog] = useState({ departments: [], courses: [], units: [] });
   const [selectedDeptId, setSelectedDeptId] = useState("");
   const [selectedCourseId, setSelectedCourseId] = useState("");
@@ -21,14 +24,14 @@ export function QuizzesPage({ profile }) {
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const loadCatalog = async () => {
+  const loadCatalog = async (inst = institutionType) => {
     try {
-      const cat = await api.getQuizCatalog();
+      const cat = await api.getQuizCatalog(inst);
       const depts = cat?.departments || [];
       const courses = cat?.courses || [];
       const units = cat?.units || [];
       setCatalog({ departments: depts, courses, units });
-      if (!selectedDeptId && depts.length > 0) {
+      if (depts.length > 0) {
         const matchedDept = depts.find((d) => profile?.department && d.name.toLowerCase().includes(profile.department.toLowerCase())) || depts[0];
         setSelectedDeptId(String(matchedDept.id));
         const deptCourses = courses.filter((c) => c.department === matchedDept.id);
@@ -36,6 +39,9 @@ export function QuizzesPage({ profile }) {
           setSelectedCourseId(String(deptCourses[0].id));
           const courseUnits = units.filter((u) => u.course === deptCourses[0].id);
           if (courseUnits.length > 0) setSelectedUnitId(String(courseUnits[0].id));
+        } else {
+          setSelectedCourseId("");
+          setSelectedUnitId("");
         }
       }
     } catch {
@@ -43,10 +49,10 @@ export function QuizzesPage({ profile }) {
     }
   };
 
-  const loadData = async (c = campus, onlyDaily = dailyOnly) => {
+  const loadData = async (c = campus, onlyDaily = dailyOnly, inst = institutionType) => {
     try {
       const [qList, attList, lb] = await Promise.all([
-        api.getQuizzes(c === "All" ? "all" : c, { daily: onlyDaily }),
+        api.getQuizzes(c === "All" ? "all" : c, { daily: onlyDaily, institution_type: inst }),
         api.getMyQuizAttempts(),
         api.getQuizLeaderboard(),
       ]);
@@ -59,12 +65,21 @@ export function QuizzesPage({ profile }) {
   };
 
   useEffect(() => {
-    loadCatalog();
-  }, []);
+    loadCatalog(institutionType);
+  }, [institutionType]);
 
   useEffect(() => {
-    loadData(campus, dailyOnly);
-  }, [campus, dailyOnly]);
+    loadData(campus, dailyOnly, institutionType);
+  }, [campus, dailyOnly, institutionType]);
+
+  useEffect(() => {
+    if (!activeQuiz || result) return;
+    const onVis = () => {
+      if (document.hidden) setTabSwitches((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [activeQuiz, result]);
 
   const filteredCourses = useMemo(() => {
     if (!selectedDeptId) return catalog.courses;
@@ -84,6 +99,8 @@ export function QuizzesPage({ profile }) {
       if (selectedUnitId) {
         const res = await api.generateDailyQuiz({ course_unit_id: Number(selectedUnitId), campus: campusArg });
         if (res?.quiz) {
+          quizStartRef.current = Date.now();
+          setTabSwitches(0);
           setActiveQuiz(res.quiz);
           setResult(null);
           setAnswers({});
@@ -109,6 +126,8 @@ export function QuizzesPage({ profile }) {
     setLoading(true);
     setResult(null);
     setAnswers({});
+    setTabSwitches(0);
+    quizStartRef.current = Date.now();
     try {
       const detail = await api.getQuizDetail(quizId);
       setActiveQuiz(detail);
@@ -121,10 +140,14 @@ export function QuizzesPage({ profile }) {
     e.preventDefault();
     if (!activeQuiz) return;
     setLoading(true);
+    const duration_seconds = quizStartRef.current ? Math.max(1, Math.round((Date.now() - quizStartRef.current) / 1000)) : 0;
     try {
-      const res = await api.submitQuiz(activeQuiz.id, answers, profile?.campus || activeQuiz.campus);
+      const res = await api.submitQuiz(activeQuiz.id, answers, profile?.campus || activeQuiz.campus, {
+        tab_switches: tabSwitches,
+        duration_seconds,
+      });
       setResult(res);
-      loadData(campus);
+      loadData(campus, dailyOnly, institutionType);
     } finally {
       setLoading(false);
     }
@@ -159,6 +182,20 @@ export function QuizzesPage({ profile }) {
         </div>
 
         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+          <select
+            value={institutionType}
+            onChange={(e) => {
+              setActiveQuiz(null);
+              setResult(null);
+              setInstitutionType(e.target.value);
+            }}
+            className="msg-field-input"
+            style={{ margin: 0, width: "auto", padding: "7px 10px", fontSize: "12.5px" }}
+          >
+            <option value="">All Institutions</option>
+            <option value="UNIVERSITY">University</option>
+            <option value="SECONDARY">Secondary School</option>
+          </select>
           <button
             type="button"
             onClick={() => setDailyOnly((v) => !v)}
@@ -300,7 +337,9 @@ export function QuizzesPage({ profile }) {
             <div>
               <div style={{ padding: "16px", borderRadius: "14px", background: "rgba(16, 185, 129, 0.12)", marginBottom: "20px" }}>
                 <h3 style={{ margin: 0, fontSize: "18px", color: "#059669" }}>
-                  Score: {result.score} / {result.total} ({result.percentage}%)
+                  {result.results_pending
+                    ? `Submitted (${result.total} questions) — Results Pending Instructor Release`
+                    : `Score: ${result.score} / ${result.total} (${result.percentage}%)`}
                 </h3>
               </div>
 

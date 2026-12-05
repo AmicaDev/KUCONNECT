@@ -1,17 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="Kampala University KUCONNECT">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Kampala University Crest">
   <defs>
-    <linearGradient id="kuNavy" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f2a5a" />
-      <stop offset="100%" stop-color="#1b4388" />
+    <linearGradient id="kuShieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b224d" />
+      <stop offset="100%" stop-color="#173e82" />
     </linearGradient>
-    <linearGradient id="kuEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#10b981" />
-      <stop offset="100%" stop-color="#34d399" />
+    <linearGradient id="kuGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#d97706" />
     </linearGradient>
   </defs>
-  <rect width="96" height="96" rx="24" fill="url(#kuNavy)" />
-  <circle cx="48" cy="48" r="38" fill="none" stroke="url(#kuEmerald)" stroke-width="3.5" />
-  <path d="M26 30h44l-2 22c-1 14-10 23-20 26-10-3-19-12-20-26l-2-22z" fill="#13336b" stroke="#f59e0b" stroke-width="2" />
-  <text x="48" y="55" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="25" font-weight="800" fill="#ffffff" letter-spacing="1">KU</text>
-  <circle cx="48" cy="23" r="4.5" fill="#f59e0b" />
+  <!-- Circular academic badge background -->
+  <circle cx="60" cy="60" r="56" fill="url(#kuShieldGrad)" stroke="url(#kuGold)" stroke-width="4" />
+  <circle cx="60" cy="60" r="49" fill="none" stroke="#10b981" stroke-width="2" stroke-dasharray="6 3" />
+  <!-- Shield -->
+  <path d="M30 28 H90 V62 C90 82 74 96 60 102 C46 96 30 82 30 62 Z" fill="#102b5e" stroke="url(#kuGold)" stroke-width="3" />
+  <!-- Flame / Torch at top -->
+  <path d="M60 17 C65 23 64 29 60 32 C56 29 55 23 60 17 Z" fill="#fbbf24" />
+  <rect x="57.5" y="31" width="5" height="6" rx="1.5" fill="#10b981" />
+  <!-- Open book emblem -->
+  <path d="M39 74 Q49 69 60 75 Q71 69 81 74 V85 Q71 80 60 86 Q49 80 39 85 Z" fill="#ffffff" opacity="0.95" />
+  <line x1="60" y1="75" x2="60" y2="86" stroke="#0b224d" stroke-width="2" />
+  <!-- Bold KU Monogram -->
+  <text x="60" y="62" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="800" fill="#ffffff" letter-spacing="1.5">KU</text>
 </svg>

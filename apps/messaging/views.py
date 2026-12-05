@@ -36,11 +36,28 @@ KUCONNECT_AI_CAPABILITIES = (
 _MENTION_RE = re.compile(r"@(?:kuconnectai|ku-ai|ai)\b", re.I)
 
 
+def _match_group_auto_reply(cfg, body: str) -> str | None:
+    rules = getattr(cfg, "group_ai_auto_reply_rules", None) or []
+    low = (body or "").lower()
+    for r in rules:
+        if not isinstance(r, dict) or not r.get("enabled", True):
+            continue
+        kw = str(r.get("keyword") or "").strip().lower()
+        reply = str(r.get("reply") or "").strip()
+        if kw and reply and kw in low:
+            return reply
+    return None
+
+
 def _answer_kuconnectai(thread, prompt_raw: str) -> str:
     from apps.chatbot.models import AISettings
     from apps.chatbot.orchestrator import get_provider
     from apps.chatbot.providers import FallbackProvider, ProviderError
     from apps.knowledge_base.retrieval import search_public
+
+    cfg = AISettings.load()
+    if not getattr(cfg, "group_ai_enabled", True):
+        return "Group @AI assistant is currently paused by the Knowledge Administrator."
 
     prompt = _MENTION_RE.sub("", prompt_raw).strip()
     lower = prompt.lower()
@@ -56,7 +73,6 @@ def _answer_kuconnectai(thread, prompt_raw: str) -> str:
             reply_text += f"\n\nSource: {src.name}"
         return reply_text
 
-    cfg = AISettings.load()
     provider = get_provider(cfg)
     if not isinstance(provider, FallbackProvider):
         group_ctx = f"Group: {thread.title or 'Study Chat'} | Focus/Reason: {thread.reason or 'General Study & Collaboration'}."
@@ -269,9 +285,28 @@ class SendMessageView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def post(self, request, pk):
+        from apps.accounts import roles
+        from apps.chatbot.models import AISettings
+
         thread = generics.get_object_or_404(MessageThread, pk=pk)
         if not thread.participants.filter(id=request.user.id).exists():
             return Response({"success": False, "message": "Access denied to thread"}, status=403)
+
+        from apps.accounts.models import StudentProfile
+
+        prof = StudentProfile.objects.filter(user=request.user).only("muted_until").first()
+        if prof and prof.muted_until and prof.muted_until > timezone.now():
+            return Response({"success": False, "message": "Your messaging access is temporarily muted by a moderator."}, status=403)
+
+        if thread.is_locked and request.user.role not in roles.MODERATION_ROLES:
+            return Response({"success": False, "message": "This thread has been locked by a moderator."}, status=403)
+
+        if (
+            thread.is_readonly_announcements
+            and thread.created_by_id != request.user.id
+            and request.user.role not in (roles.ADMIN_ROLES | {roles.LECTURER, roles.TEACHER, roles.STAFF})
+        ):
+            return Response({"success": False, "message": "This official class channel is read-only announcements."}, status=403)
 
         file_obj = request.FILES.get("attachment")
         raw_data = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
@@ -323,15 +358,27 @@ class SendMessageView(APIView):
         cache.delete(f"typing:{thread.id}:{request.user.id}")
 
         ai_reply_data = None
-        if _MENTION_RE.search(body):
-            reply_text = _answer_kuconnectai(thread, body)
-            ai_msg = DirectMessage.objects.create(
-                thread=thread,
-                sender=request.user,
-                body=f"[@kuconnectai]: {reply_text}",
-                is_ai_response=True,
-            )
-            ai_reply_data = DirectMessageSerializer(ai_msg, context={"request_user": request.user}).data
+        cfg = AISettings.load()
+        if getattr(cfg, "group_ai_enabled", True):
+            if _MENTION_RE.search(body):
+                reply_text = _answer_kuconnectai(thread, body)
+                ai_msg = DirectMessage.objects.create(
+                    thread=thread,
+                    sender=request.user,
+                    body=f"[@kuconnectai]: {reply_text}",
+                    is_ai_response=True,
+                )
+                ai_reply_data = DirectMessageSerializer(ai_msg, context={"request_user": request.user}).data
+            elif thread.thread_type in (MessageThread.Type.GROUP, MessageThread.Type.CAMPUS_CHANNEL):
+                rule_reply = _match_group_auto_reply(cfg, body)
+                if rule_reply:
+                    ai_msg = DirectMessage.objects.create(
+                        thread=thread,
+                        sender=request.user,
+                        body=f"[@kuconnectai Auto-Reply]: {rule_reply}",
+                        is_ai_response=True,
+                    )
+                    ai_reply_data = DirectMessageSerializer(ai_msg, context={"request_user": request.user}).data
 
         return ok(
             {
@@ -699,3 +746,167 @@ class AudioRoomView(APIView):
             else:
                 cache.delete(key)
         return ok({"thread_id": thread.id, "participants": members})
+
+
+class StaffClassChannelView(APIView):
+    def get_permissions(self):
+        from apps.accounts.permissions import IsTeachingStaff
+        return [IsTeachingStaff()]
+
+    def post(self, request):
+        from apps.accounts import roles
+        from apps.quizzes.models import Course, CourseEnrollment
+
+        title = (request.data.get("title") or "").strip()[:150]
+        course_id = request.data.get("course_id") or None
+        is_readonly = bool(request.data.get("is_readonly_announcements", False))
+        description = (request.data.get("description") or "").strip()[:300]
+        if not title:
+            return Response({"success": False, "message": "Channel title is required."}, status=400)
+
+        course = None
+        inst_type = (request.data.get("institution_type") or "UNIVERSITY").strip().upper()
+        if course_id:
+            course = generics.get_object_or_404(Course, pk=course_id)
+            if request.user.role not in roles.ADMIN_ROLES and not course.instructors.filter(id=request.user.id).exists():
+                return Response({"success": False, "message": "You can only create channels for your assigned courses."}, status=403)
+            inst_type = course.institution_type
+
+        thread = MessageThread.objects.create(
+            thread_type=MessageThread.Type.CAMPUS_CHANNEL,
+            title=title,
+            reason="Official Class Announcements" if is_readonly else "Class Q&A Channel",
+            description=description,
+            created_by=request.user,
+            course=course,
+            institution_type=inst_type if inst_type in ("UNIVERSITY", "SECONDARY") else "UNIVERSITY",
+            is_readonly_announcements=is_readonly,
+        )
+        thread.participants.add(request.user)
+        ThreadUserState.objects.get_or_create(thread=thread, user=request.user)
+
+        enrolled_count = 0
+        if course:
+            student_ids = list(
+                CourseEnrollment.objects.filter(course=course, status=CourseEnrollment.Status.ACTIVE).values_list("student_id", flat=True)
+            )
+            if student_ids:
+                students = User.objects.filter(id__in=student_ids, is_active=True)
+                thread.participants.add(*students)
+                for st_user in students:
+                    ThreadUserState.objects.get_or_create(thread=thread, user=st_user)
+                enrolled_count = len(student_ids)
+
+        DirectMessage.objects.create(
+            thread=thread,
+            sender=request.user,
+            body=(
+                f"Official Class Announcements channel '{title}' created (read-only for students)."
+                if is_readonly
+                else f"Class Q&A channel '{title}' opened by {request.user.display_name}."
+            ),
+        )
+        return ok(
+            {
+                "thread": MessageThreadListSerializer(thread, context={"request_user": request.user}).data,
+                "enrolled_added": enrolled_count,
+            },
+            "Class channel created",
+            status=201,
+        )
+
+
+class MessageReportCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from .models import MessageReport
+
+        msg = generics.get_object_or_404(DirectMessage, pk=pk)
+        if not msg.thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied"}, status=403)
+        reason = (request.data.get("reason") or "INAPPROPRIATE").strip()[:80]
+        details = (request.data.get("details") or "").strip()[:1000]
+        rep = MessageReport.objects.create(
+            message=msg,
+            reporter=request.user,
+            reported_user=msg.sender,
+            reason=reason,
+            details=details,
+        )
+        return ok({"id": rep.id, "status": rep.status}, "Message reported to Moderators", status=201)
+
+
+class ModeratorMessageReportView(APIView):
+    def get_permissions(self):
+        from apps.accounts.permissions import IsModeratorRole
+        return [IsModeratorRole()]
+
+    def get(self, request):
+        from .models import MessageReport
+
+        rows = MessageReport.objects.select_related("message", "message__thread", "reporter", "reported_user", "reviewed_by").all()[:60]
+        return ok(
+            [
+                {
+                    "id": r.id,
+                    "thread_id": r.message.thread_id,
+                    "thread_title": r.message.thread.title or f"Thread #{r.message.thread_id}",
+                    "thread_locked": r.message.thread.is_locked,
+                    "message_id": r.message_id,
+                    "message_body": (r.message.body or r.message.attachment_name)[:300],
+                    "reporter": r.reporter.username,
+                    "reported_user_id": r.reported_user_id,
+                    "reported_username": r.reported_user.username if r.reported_user else "",
+                    "reason": r.reason,
+                    "details": r.details,
+                    "status": r.status,
+                    "moderator_notes": r.moderator_notes,
+                    "reviewed_by": r.reviewed_by.username if r.reviewed_by else "",
+                    "created_at": r.created_at,
+                }
+                for r in rows
+            ]
+        )
+
+    def patch(self, request, pk):
+        from apps.accounts import audit
+        from .models import MessageReport
+
+        rep = generics.get_object_or_404(MessageReport, pk=pk)
+        next_status = (request.data.get("status") or "RESOLVED").strip().upper()
+        if next_status not in MessageReport.Status.values:
+            return Response({"success": False, "message": "Invalid status."}, status=400)
+        rep.status = next_status
+        rep.moderator_notes = (request.data.get("moderator_notes") or rep.moderator_notes).strip()[:1000]
+        rep.reviewed_by = request.user
+        rep.save(update_fields=["status", "moderator_notes", "reviewed_by", "updated_at"])
+        audit.record("moderator.message_report_reviewed", actor=request.user, obj=rep, new={"status": next_status}, request=request)
+        return ok({"id": rep.id, "status": rep.status}, "Report updated")
+
+
+class ModeratorThreadActionView(APIView):
+    def get_permissions(self):
+        from apps.accounts.permissions import IsModeratorRole
+        return [IsModeratorRole()]
+
+    def post(self, request, pk):
+        from apps.accounts import audit
+
+        thread = generics.get_object_or_404(MessageThread, pk=pk)
+        action_name = (request.data.get("action") or "").strip().lower()
+        if action_name == "lock":
+            thread.is_locked = True
+            thread.save(update_fields=["is_locked"])
+        elif action_name == "unlock":
+            thread.is_locked = False
+            thread.save(update_fields=["is_locked"])
+        elif action_name == "delete":
+            thread.is_deleted = True
+            thread.deleted_at = timezone.now()
+            thread.deleted_by = request.user
+            thread.save(update_fields=["is_deleted", "deleted_at", "deleted_by"])
+        else:
+            return Response({"success": False, "message": "Use lock, unlock, or delete."}, status=400)
+        audit.record(f"moderator.thread_{action_name}", actor=request.user, obj=thread, request=request)
+        return ok({"thread_id": thread.id, "is_locked": thread.is_locked, "is_deleted": thread.is_deleted}, f"Thread {action_name}ed")

@@ -59,15 +59,16 @@ export function AskAiPopup({ open, prefs, profile, onClose, onOpenFullChatbot })
       const data = await api.sendChatMessage(clean, sessionId);
       const nextSessionId = data?.session_id || data?.session?.public_id;
       if (nextSessionId) setSessionId(nextSessionId);
-      if (data?.reply) {
+      const aiMsg = data?.assistant_message || data?.reply;
+      if (aiMsg) {
         setMessages((prev) => [
           ...prev,
           {
-            id: data.reply.public_id || `ai-${Date.now()}`,
+            id: aiMsg.public_id || aiMsg.id || `ai-${Date.now()}`,
             role: "ASSISTANT",
-            content: data.reply.content,
-            sources: data.reply.sources || [],
-            suggestions: data.reply.suggestions || [],
+            content: aiMsg.content,
+            sources: aiMsg.sources || [],
+            suggestions: aiMsg.meta?.suggestions || aiMsg.suggestions || [],
           },
         ]);
       }
