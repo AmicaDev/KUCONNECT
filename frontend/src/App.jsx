@@ -92,6 +92,7 @@ export function App() {
   const [threadSettingsOpen, setThreadSettingsOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [deleteThreadTarget, setDeleteThreadTarget] = useState(null);
+  const [privateReplyQuote, setPrivateReplyQuote] = useState(null);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
 
   const lastMsgIdRef = useRef(null);
@@ -363,16 +364,19 @@ export function App() {
     }
   };
 
-  const handleReplyPrivately = async (username, introText = "Hi!") => {
+  const handleReplyPrivately = async (username, quoteMeta = null) => {
     try {
-      const res = await api.startThread(username, introText, "DIRECT");
+      const res = await api.startThread(username, "", "DIRECT");
       const updated = await api.getThreads();
       setThreads(updated);
       setActiveThreadId(res.thread_id);
       setBrowsePanel(false);
       setActiveSection("all");
       setMobileShowChat(true);
-      showToast(`Opened private chat with @${username}`);
+      if (quoteMeta) {
+        setPrivateReplyQuote({ ...quoteMeta, threadId: res.thread_id });
+      }
+      showToast(`Opened private inbox with @${username}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not start private reply.");
     }
@@ -728,6 +732,8 @@ export function App() {
               }}
               onDeleteMessage={handleDeleteMessage}
               onReplyPrivately={handleReplyPrivately}
+              initialPrivateQuote={privateReplyQuote?.threadId === activeThreadId ? privateReplyQuote : null}
+              onClearPrivateQuote={() => setPrivateReplyQuote(null)}
               onDeleteThread={(t) => setDeleteThreadTarget(t)}
               onUpdateThreadPrefs={async (patch) => {
                 if (!activeThreadId) return;

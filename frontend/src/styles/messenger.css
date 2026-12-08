@@ -457,6 +457,19 @@ html.dark .msg-thread-row:hover {
   box-shadow: var(--popover-shadow, var(--shadow-lg));
 }
 
+.msg-action-popover {
+  position: fixed;
+  z-index: 1020;
+  width: 224px;
+  max-width: calc(100vw - 20px);
+  background: var(--bg-popover-solid, #ffffff);
+  color: var(--text-primary);
+  border: 1px solid var(--popover-border, var(--border-color));
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: var(--popover-shadow, var(--shadow-lg));
+}
+
 .msg-profile-popover-backdrop {
   position: fixed;
   inset: 0;
@@ -475,6 +488,19 @@ html.dark .msg-thread-row:hover {
   border: 1px solid var(--popover-border, var(--border-color));
   border-radius: 16px;
   padding: 10px;
+  box-shadow: var(--popover-shadow, var(--shadow-lg));
+}
+
+.msg-action-popover {
+  position: fixed;
+  z-index: 1020;
+  width: 224px;
+  max-width: calc(100vw - 20px);
+  background: var(--bg-popover-solid, #ffffff);
+  color: var(--text-primary);
+  border: 1px solid var(--popover-border, var(--border-color));
+  border-radius: 14px;
+  padding: 6px;
   box-shadow: var(--popover-shadow, var(--shadow-lg));
 }
 

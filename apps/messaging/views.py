@@ -197,10 +197,14 @@ class StartThreadView(APIView):
             thread = existing
             ThreadUserState.objects.filter(thread=thread, user=request.user).update(is_deleted=False, is_archived=False)
 
+        clean_msg = (data.get("message") or "").strip()
+        if not clean_msg:
+            return ok({"thread_id": thread.id, "message": None}, "Conversation opened", status=200)
+
         msg = DirectMessage.objects.create(
             thread=thread,
             sender=request.user,
-            body=data["message"].strip(),
+            body=clean_msg,
         )
         thread.last_message_at = timezone.now()
         thread.save(update_fields=["last_message_at"])

@@ -51,6 +51,8 @@ export function ChatWorkspace({
   onVotePoll,
   onDeleteMessage,
   onReplyPrivately,
+  initialPrivateQuote = null,
+  onClearPrivateQuote,
   onDeleteThread,
   onUpdateThreadPrefs,
   onOpenThreadSettings,
@@ -100,9 +102,21 @@ export function ChatWorkspace({
   const accountMenuRef = useRef(null);
   const moreMenuRef = useRef(null);
   const emojiMenuRef = useRef(null);
+  const msgActionRef = useRef(null);
+  const composerInputRef = useRef(null);
+
+  const openMsgActionAt = (msg, isMe, clientX, clientY) => {
+    const vw = typeof window !== "undefined" ? window.innerWidth : 400;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 700;
+    const width = 224;
+    const estHeight = 195;
+    const left = Math.max(10, Math.min((clientX || vw / 2) - width / 2, vw - width - 10));
+    const top = Math.max(10, Math.min(clientY || vh / 2, vh - estHeight - 10));
+    setMsgActionTarget({ msg, isMe, left, top });
+  };
 
   useEffect(() => {
-    const anyOpen = showMoreMenu || showAudioPopover || showAccountMenu || showEmojiMenu;
+    const anyOpen = showMoreMenu || showAudioPopover || showAccountMenu || showEmojiMenu || Boolean(msgActionTarget);
     if (!anyOpen) return;
     const onOutside = (e) => {
       if (showAudioPopover && audioPopoverRef.current && !audioPopoverRef.current.contains(e.target)) {
@@ -116,6 +130,9 @@ export function ChatWorkspace({
       }
       if (showEmojiMenu && emojiMenuRef.current && !emojiMenuRef.current.contains(e.target)) {
         setShowEmojiMenu(false);
+      }
+      if (msgActionTarget && msgActionRef.current && !msgActionRef.current.contains(e.target)) {
+        setMsgActionTarget(null);
       }
     };
     const onKey = (e) => {
@@ -136,7 +153,7 @@ export function ChatWorkspace({
       document.removeEventListener("touchstart", onOutside);
       document.removeEventListener("keydown", onKey);
     };
-  }, [showMoreMenu, showAudioPopover, showAccountMenu, showEmojiMenu]);
+  }, [showMoreMenu, showAudioPopover, showAccountMenu, showEmojiMenu, msgActionTarget]);
 
   const [pollQuestion, setPollQuestion] = useState("");
   const [pollOptions, setPollOptions] = useState(["", ""]);
@@ -174,6 +191,7 @@ export function ChatWorkspace({
 
   useEffect(() => {
     setReplyToMsg(null);
+    setMsgActionTarget(null);
     return () => {
       stopSpeaking();
       dictationRef.current?.stop();
@@ -181,18 +199,28 @@ export function ChatWorkspace({
     };
   }, [thread?.id]);
 
+  useEffect(() => {
+    if (initialPrivateQuote && thread?.id === initialPrivateQuote.threadId) {
+      setTimeout(() => composerInputRef.current?.focus(), 60);
+    }
+  }, [initialPrivateQuote, thread?.id]);
+
   const handleSend = async (e) => {
     e?.preventDefault();
     if (!thread || !text.trim() || sending) return;
     setSending(true);
     try {
+      const prefix = initialPrivateQuote
+        ? `[Private reply from ${initialPrivateQuote.groupTitle || "Group"}: "${initialPrivateQuote.snippet}"]\n`
+        : "";
       await onSendMessage({
-        body: text.trim(),
+        body: `${prefix}${text.trim()}`,
         message_type: "TEXT",
         ...(replyToMsg ? { reply_to_id: replyToMsg.id } : {}),
       });
       setText("");
       setReplyToMsg(null);
+      if (initialPrivateQuote) onClearPrivateQuote?.();
       onTyping(false);
     } finally {
       setSending(false);
@@ -594,7 +622,7 @@ export function ChatWorkspace({
           </p>
         </div>
       ) : (
-        <div className="msg-chat-messages">
+        <div className="msg-chat-messages" onScroll={() => msgActionTarget && setMsgActionTarget(null)}>
           {(thread.is_locked || thread.is_readonly_announcements) && (
             <div style={{ padding: "8px 12px", borderRadius: "10px", background: "rgba(245, 158, 11, 0.14)", color: "#b45309", fontSize: "12px", fontWeight: 700, textAlign: "center" }}>
               {thread.is_locked
@@ -620,16 +648,19 @@ export function ChatWorkspace({
                   style={dragOffset ? { transform: `translateX(${dragOffset}px)` } : undefined}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    setMsgActionTarget({ msg: m, isMe });
+                    e.stopPropagation();
+                    openMsgActionAt(m, isMe, e.clientX, e.clientY);
                   }}
                   onTouchStart={(e) => {
                     const touch = e.touches?.[0];
                     if (!touch) return;
                     if (touchStateRef.current.timer) clearTimeout(touchStateRef.current.timer);
+                    const tx = touch.clientX;
+                    const ty = touch.clientY;
                     const timer = setTimeout(() => {
-                      setMsgActionTarget({ msg: m, isMe });
+                      openMsgActionAt(m, isMe, tx, ty);
                     }, 460);
-                    touchStateRef.current = { x: touch.clientX, y: touch.clientY, msgId: m.id, timer };
+                    touchStateRef.current = { x: tx, y: ty, msgId: m.id, timer };
                   }}
                   onTouchMove={(e) => {
                     const touch = e.touches?.[0];
@@ -819,7 +850,12 @@ export function ChatWorkspace({
 
                       <button
                         type="button"
-                        onClick={() => setMsgActionTarget({ msg: m, isMe })}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          openMsgActionAt(m, isMe, rect.left + rect.width / 2, rect.bottom + 6);
+                        }}
                         className="msg-hover-chevron"
                         title="Message options (Reply / Delete)"
                         aria-label="Message options"
@@ -925,6 +961,17 @@ export function ChatWorkspace({
 
       {thread && (
         <div className="msg-composer">
+          {initialPrivateQuote && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "6px 10px", marginBottom: "8px", borderRadius: "10px", background: "rgba(16, 185, 129, 0.12)", borderLeft: "3px solid var(--brand-emerald)", fontSize: "12px" }}>
+              <div style={{ minWidth: 0 }}>
+                <span style={{ fontWeight: 700, color: "var(--brand-emerald)" }}>Private reply to {initialPrivateQuote.senderName} ({initialPrivateQuote.groupTitle}): </span>
+                <span style={{ color: "var(--text-muted)" }}>{initialPrivateQuote.snippet}</span>
+              </div>
+              <button type="button" onClick={() => onClearPrivateQuote?.()} className="msg-icon-btn" style={{ width: "24px", height: "24px" }}>
+                <X size={13} />
+              </button>
+            </div>
+          )}
           {replyToMsg && (
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "6px 10px", marginBottom: "8px", borderRadius: "10px", background: "var(--bg-input)", borderLeft: "3px solid var(--brand-blue)", fontSize: "12px" }}>
               <div style={{ minWidth: 0 }}>
@@ -1047,6 +1094,7 @@ export function ChatWorkspace({
 
             <div ref={emojiMenuRef} className="msg-composer-input-pill" style={{ position: "relative" }}>
               <input
+                ref={composerInputRef}
                 type="text"
                 value={text}
                 onChange={(e) => {
@@ -1114,73 +1162,67 @@ export function ChatWorkspace({
       )}
 
       {msgActionTarget && (
-        <div className="ku-modal-backdrop" onClick={() => setMsgActionTarget(null)}>
-          <div className="ku-modal-box" style={{ maxWidth: "340px", background: "var(--bg-popover-solid, var(--bg-surface))" }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-              <h4 style={{ margin: 0, fontSize: "15px" }}>Message Options</h4>
-              <button type="button" onClick={() => setMsgActionTarget(null)} className="msg-icon-btn">
-                <X size={16} />
-              </button>
-            </div>
-            <p style={{ margin: "0 0 12px", fontSize: "12px", color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {msgActionTarget.msg.body || msgActionTarget.msg.attachment_name || msgActionTarget.msg.message_type}
-            </p>
-            <div style={{ display: "grid", gap: "4px" }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setReplyToMsg(msgActionTarget.msg);
-                  setMsgActionTarget(null);
-                }}
-                className="msg-popover-item"
-              >
-                <CornerUpLeft size={14} color="#4b6bfb" /> Reply in Chat
-              </button>
+        <div
+          ref={msgActionRef}
+          className="msg-action-popover"
+          style={{ top: `${msgActionTarget.top}px`, left: `${msgActionTarget.left}px` }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setReplyToMsg(msgActionTarget.msg);
+              setMsgActionTarget(null);
+              setTimeout(() => composerInputRef.current?.focus(), 40);
+            }}
+            className="msg-popover-item"
+          >
+            <CornerUpLeft size={14} color="#4b6bfb" /> Reply in Chat
+          </button>
 
-              {isGroup && !msgActionTarget.isMe && msgActionTarget.msg.sender_username && onReplyPrivately && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = msgActionTarget.msg;
-                    setMsgActionTarget(null);
-                    onReplyPrivately(
-                      target.sender_username,
-                      `Replying privately to "${(target.body || target.attachment_name || "").slice(0, 80)}": `
-                    );
-                  }}
-                  className="msg-popover-item"
-                >
-                  <CornerUpLeft size={14} color="#10b981" /> Reply Privately (@{msgActionTarget.msg.sender_username})
-                </button>
-              )}
+          {thread?.thread_type === "GROUP" && !msgActionTarget.isMe && msgActionTarget.msg.sender_username && onReplyPrivately && (
+            <button
+              type="button"
+              onClick={() => {
+                const target = msgActionTarget.msg;
+                setMsgActionTarget(null);
+                onReplyPrivately(target.sender_username, {
+                  senderName: target.sender_name || target.sender_username,
+                  groupTitle: thread?.title || "Group Chat",
+                  snippet: (target.body || target.attachment_name || target.message_type || "").slice(0, 90),
+                });
+              }}
+              className="msg-popover-item"
+            >
+              <CornerUpLeft size={14} color="#10b981" /> Reply Privately (@{msgActionTarget.msg.sender_username})
+            </button>
+          )}
 
-              <button
-                type="button"
-                onClick={async () => {
-                  const mid = msgActionTarget.msg.id;
-                  setMsgActionTarget(null);
-                  await onDeleteMessage?.(mid, "me");
-                }}
-                className="msg-popover-item danger"
-              >
-                <Trash2 size={14} /> Delete for Me Only
-              </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const mid = msgActionTarget.msg.id;
+              setMsgActionTarget(null);
+              await onDeleteMessage?.(mid, "me");
+            }}
+            className="msg-popover-item danger"
+          >
+            <Trash2 size={14} /> Delete for Me Only
+          </button>
 
-              {msgActionTarget.isMe && !msgActionTarget.msg.deleted_for_everyone && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const mid = msgActionTarget.msg.id;
-                    setMsgActionTarget(null);
-                    await onDeleteMessage?.(mid, "everyone");
-                  }}
-                  className="msg-popover-item danger"
-                >
-                  <Trash2 size={14} /> Delete for Everyone
-                </button>
-              )}
-            </div>
-          </div>
+          {msgActionTarget.isMe && !msgActionTarget.msg.deleted_for_everyone && (
+            <button
+              type="button"
+              onClick={async () => {
+                const mid = msgActionTarget.msg.id;
+                setMsgActionTarget(null);
+                await onDeleteMessage?.(mid, "everyone");
+              }}
+              className="msg-popover-item danger"
+            >
+              <Trash2 size={14} /> Delete for Everyone
+            </button>
+          )}
         </div>
       )}
 

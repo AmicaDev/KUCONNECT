@@ -319,7 +319,7 @@ class SendMessageSerializer(serializers.Serializer):
 
 class StartThreadSerializer(serializers.Serializer):
     recipient_username = serializers.CharField(max_length=150)
-    message = serializers.CharField(max_length=4000)
+    message = serializers.CharField(max_length=4000, required=False, allow_blank=True, default="")
     thread_type = serializers.ChoiceField(
         choices=[MessageThread.Type.DIRECT, MessageThread.Type.CLASSMATES],
         required=False,
