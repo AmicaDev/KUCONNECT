@@ -27,7 +27,7 @@ from .serializers import (
     UserSerializer,
     VerifyEmailSerializer,
 )
-from .throttling import AuthRateThrottle
+from .throttling import AuthRateThrottle, PollRateThrottle
 
 logger = logging.getLogger("ku.api")
 
@@ -141,6 +141,7 @@ class PresenceHeartbeatView(APIView):
     """System-triggered heartbeat to keep a logged-in user marked ONLINE or OFFLINE on unload."""
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PollRateThrottle]
 
     def post(self, request):
         if bool(request.data.get("offline")) or request.query_params.get("offline") == "1":

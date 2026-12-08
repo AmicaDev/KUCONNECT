@@ -1009,3 +1009,171 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertEqual(res_esc.status_code, 200)
         self.assertTrue(ChatMessage.objects.filter(public_id=ai_pub_id).exists())
 
+    def test_traffic_voice_reply_delete_friend_posts_and_ai_disclaimer(self):
+        from datetime import timedelta
+        import io
+        from PIL import Image
+        from django.utils import timezone
+        from apps.messaging.models import FriendPost
+
+        # 1. Start direct chat between Alice and Bob
+        self.client.force_authenticate(user=self.alice)
+        dm = self.client.post(
+            "/api/v1/messages/start/",
+            {"recipient_username": "bob.ku", "message": "Voice & Video test thread"},
+            format="json",
+        )
+        self.assertEqual(dm.status_code, 201)
+        tid = dm.json()["data"]["thread_id"]
+        first_msg_id = dm.json()["data"]["message"]["id"]
+
+        # 2. Voice note (AUDIO) & compressed Video (VIDEO) uploads
+        voice_file = SimpleUploadedFile("note.webm", b"WEBM_AUDIO_BYTES", content_type="audio/webm")
+        v_resp = self.client.post(
+            f"/api/v1/messages/threads/{tid}/send/",
+            {"message_type": "AUDIO", "attachment": voice_file},
+            format="multipart",
+        )
+        self.assertEqual(v_resp.status_code, 201)
+        self.assertEqual(v_resp.json()["data"]["message"]["message_type"], "AUDIO")
+
+        vid_file = SimpleUploadedFile("clip.webm", b"WEBM_VIDEO_BYTES", content_type="video/webm")
+        vid_resp = self.client.post(
+            f"/api/v1/messages/threads/{tid}/send/",
+            {"message_type": "VIDEO", "attachment": vid_file},
+            format="multipart",
+        )
+        self.assertEqual(vid_resp.status_code, 201)
+        self.assertEqual(vid_resp.json()["data"]["message"]["message_type"], "VIDEO")
+
+        # 3. Inline reply + Delete for Me + Delete for Everyone authorization
+        self.client.force_authenticate(user=self.bob)
+        rep = self.client.post(
+            f"/api/v1/messages/threads/{tid}/send/",
+            {"body": "Got your message!", "reply_to_id": first_msg_id},
+            format="json",
+        )
+        self.assertEqual(rep.status_code, 201)
+        bob_msg_id = rep.json()["data"]["message"]["id"]
+        self.assertEqual(rep.json()["data"]["message"]["reply_to_preview"]["id"], first_msg_id)
+
+        # Non-writer Alice cannot delete Bob's message for everyone
+        self.client.force_authenticate(user=self.alice)
+        forbid_del = self.client.post(
+            f"/api/v1/messages/messages/{bob_msg_id}/delete/", {"scope": "everyone"}, format="json"
+        )
+        self.assertEqual(forbid_del.status_code, 403)
+
+        # Delete for Me removes it only for Alice
+        del_me = self.client.post(
+            f"/api/v1/messages/messages/{bob_msg_id}/delete/", {"scope": "me"}, format="json"
+        )
+        self.assertEqual(del_me.status_code, 200)
+        alice_msgs = self.client.get(f"/api/v1/messages/threads/{tid}/").json()["data"]
+        self.assertFalse(any(m["id"] == bob_msg_id for m in alice_msgs))
+
+        # Writer Bob deletes for everyone -> masked everywhere
+        self.client.force_authenticate(user=self.bob)
+        del_all = self.client.post(
+            f"/api/v1/messages/messages/{bob_msg_id}/delete/", {"scope": "everyone"}, format="json"
+        )
+        self.assertEqual(del_all.status_code, 200)
+        self.assertTrue(del_all.json()["data"]["deleted_for_everyone"])
+        self.assertEqual(del_all.json()["data"]["body"], "This message was deleted")
+
+        # 4. Friend Post: max 5 photos enforced, 10h expiry, emoji/text comments, system & quiz headlines
+        def _make_img(name):
+            buf = io.BytesIO()
+            Image.new("RGB", (8, 8), (16, 185, 129)).save(buf, format="JPEG")
+            return SimpleUploadedFile(name, buf.getvalue(), content_type="image/jpeg")
+
+        six_photos = [_make_img(f"p{i}.jpg") for i in range(6)]
+        over_post = self.client.post(
+            "/api/v1/messages/friend-posts/",
+            {"headline": "Too many photos", "photos": six_photos},
+            format="multipart",
+        )
+        self.assertEqual(over_post.status_code, 400)
+
+        five_photos = [_make_img(f"ok{i}.jpg") for i in range(5)]
+        self.client.force_authenticate(user=self.alice)
+        ok_post = self.client.post(
+            "/api/v1/messages/friend-posts/",
+            {"headline": "Ggaba Hackathon Recap", "caption": "5 photos from today", "photos": five_photos},
+            format="multipart",
+        )
+        self.assertEqual(ok_post.status_code, 201)
+        fp_data = ok_post.json()["data"]
+        fp_id = fp_data["id"]
+        self.assertEqual(len(fp_data["photos"]), 5)
+        self.assertGreaterEqual(fp_data["minutes_remaining"], 590)
+
+        # Friend Bob comments with emoji + text
+        self.client.force_authenticate(user=self.bob)
+        c_res = self.client.post(
+            f"/api/v1/messages/friend-posts/{fp_id}/comments/",
+            {"emoji": "🔥", "body": "Great work team!"},
+            format="json",
+        )
+        self.assertEqual(c_res.status_code, 201)
+
+        # Admin notification + quiz creation auto-publish to Friend Post headlines
+        admin = User.objects.create_user(
+            username="fp.admin", email="fpadmin@ku.ac.ug", password="Pass1234!", role="ADMIN", email_verified=True
+        )
+        self.client.force_authenticate(user=admin)
+        n_res = self.client.post(
+            "/api/v1/notifications/admin/send/",
+            {"category": "SYSTEM_UPGRADE", "target": "all", "title": "System Upgrade v2.5", "message": "Faster chat"},
+            format="json",
+        )
+        self.assertEqual(n_res.status_code, 201)
+        q_res = self.client.post(
+            "/api/v1/quizzes/admin/quizzes/",
+            {
+                "title": "Database Indexing Challenge",
+                "course_code": "CSC205",
+                "questions": [
+                    {
+                        "question_text": "What speeds up WHERE lookups?",
+                        "options": ["B-Tree Index", "DROP TABLE", "SLEEP", "Comments"],
+                        "correct_index": 0,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(q_res.status_code, 201)
+
+        self.client.force_authenticate(user=self.bob)
+        feed = self.client.get("/api/v1/messages/friend-posts/").json()["data"]
+        post_types = {p["post_type"] for p in feed}
+        self.assertIn("SYSTEM_UPGRADE", post_types)
+        self.assertIn("QUIZ_ALERT", post_types)
+        self.assertIn("USER_STATUS", post_types)
+
+        # Expired (>10h) post disappears from feed and rejects new comments
+        FriendPost.objects.filter(pk=fp_id).update(expires_at=timezone.now() - timedelta(minutes=1))
+        feed_after = self.client.get("/api/v1/messages/friend-posts/").json()["data"]
+        self.assertFalse(any(p["id"] == fp_id for p in feed_after))
+        exp_c = self.client.post(f"/api/v1/messages/friend-posts/{fp_id}/comments/", {"emoji": "❤️"}, format="json")
+        self.assertEqual(exp_c.status_code, 410)
+
+        # 5. AI fee/meals variation advisory present on fees enquiry, omitted on Python coding query
+        fee_chat = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "What are Kampala University tuition fees and hostel meal charges?"},
+            format="json",
+        )
+        self.assertIn(fee_chat.status_code, (200, 201))
+        self.assertIn("can change from time to time", fee_chat.json()["data"]["assistant_message"]["content"])
+
+        code_chat = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "Write a Python function to reverse a string"},
+            format="json",
+        )
+        self.assertIn(code_chat.status_code, (200, 201))
+        self.assertNotIn("fee structures", code_chat.json()["data"]["assistant_message"]["content"])
+
+

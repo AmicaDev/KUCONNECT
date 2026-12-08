@@ -2,9 +2,12 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   BarChart2,
   Calendar,
+  Camera,
   Check,
   CheckCheck,
+  ChevronUp,
   Copy,
+  CornerUpLeft,
   Download,
   FileText,
   Flag,
@@ -19,6 +22,7 @@ import {
   Settings,
   SlidersHorizontal,
   Smile,
+  Square,
   Star,
   Trash2,
   Volume2,
@@ -29,7 +33,9 @@ import { api } from "../api";
 import { speakText, startDictation, stopSpeaking } from "../utils/audio";
 import { copyToClipboard, getChatTypographyStyle } from "../utils/chatAppearance";
 import { downloadImageWithLogo } from "../utils/imageDownload";
+import { compressImageFile, getSupportedAudioMime } from "../utils/mediaCompress";
 import { Avatar } from "./Avatar";
+import { CameraCaptureModal } from "./CameraCaptureModal";
 
 const EMOJIS = ["👍", "❤️", "😂", "🎓", "📚", "🔥", "✅", "🙏", "💡", "👏"];
 
@@ -43,6 +49,8 @@ export function ChatWorkspace({
   onTyping,
   onToggleStar,
   onVotePoll,
+  onDeleteMessage,
+  onReplyPrivately,
   onDeleteThread,
   onUpdateThreadPrefs,
   onOpenThreadSettings,
@@ -69,6 +77,66 @@ export function ChatWorkspace({
   const lastTypingPingRef = useRef(0);
   const [lightboxUrl, setLightboxUrl] = useState(null);
   const [lightboxName, setLightboxName] = useState("kuconnect-image.png");
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [replyToMsg, setReplyToMsg] = useState(null);
+  const [msgActionTarget, setMsgActionTarget] = useState(null);
+  const [deleteConfirmMsg, setDeleteConfirmMsg] = useState(null);
+
+  // Voice Note MediaRecorder state
+  const [recordingAudio, setRecordingAudio] = useState(false);
+  const [audioSeconds, setAudioSeconds] = useState(0);
+  const audioRecorderRef = useRef(null);
+  const audioStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const audioTimerRef = useRef(null);
+  const audioCancelRef = useRef(false);
+
+  // Swipe / Long-press refs
+  const touchStateRef = useRef({ x: 0, y: 0, msgId: null, timer: null });
+  const [swipingMsg, setSwipingMsg] = useState({ id: null, dx: 0 });
+
+  // Outside-click refs for popovers
+  const audioPopoverRef = useRef(null);
+  const accountMenuRef = useRef(null);
+  const moreMenuRef = useRef(null);
+  const emojiMenuRef = useRef(null);
+
+  useEffect(() => {
+    const anyOpen = showMoreMenu || showAudioPopover || showAccountMenu || showEmojiMenu;
+    if (!anyOpen) return;
+    const onOutside = (e) => {
+      if (showAudioPopover && audioPopoverRef.current && !audioPopoverRef.current.contains(e.target)) {
+        setShowAudioPopover(false);
+      }
+      if (showAccountMenu && accountMenuRef.current && !accountMenuRef.current.contains(e.target)) {
+        setShowAccountMenu(false);
+      }
+      if (showMoreMenu && moreMenuRef.current && !moreMenuRef.current.contains(e.target)) {
+        setShowMoreMenu(false);
+      }
+      if (showEmojiMenu && emojiMenuRef.current && !emojiMenuRef.current.contains(e.target)) {
+        setShowEmojiMenu(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        setShowAudioPopover(false);
+        setShowAccountMenu(false);
+        setShowMoreMenu(false);
+        setShowEmojiMenu(false);
+        setMsgActionTarget(null);
+        setDeleteConfirmMsg(null);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("touchstart", onOutside, { passive: true });
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("touchstart", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [showMoreMenu, showAudioPopover, showAccountMenu, showEmojiMenu]);
 
   const [pollQuestion, setPollQuestion] = useState("");
   const [pollOptions, setPollOptions] = useState(["", ""]);
@@ -85,10 +153,31 @@ export function ChatWorkspace({
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, thread?.id]);
 
+  const cancelAudioRecording = () => {
+    audioCancelRef.current = true;
+    if (audioTimerRef.current) clearInterval(audioTimerRef.current);
+    audioTimerRef.current = null;
+    if (audioRecorderRef.current && audioRecorderRef.current.state !== "inactive") {
+      try {
+        audioRecorderRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((t) => t.stop());
+      audioStreamRef.current = null;
+    }
+    setRecordingAudio(false);
+    setAudioSeconds(0);
+  };
+
   useEffect(() => {
+    setReplyToMsg(null);
     return () => {
       stopSpeaking();
       dictationRef.current?.stop();
+      cancelAudioRecording();
     };
   }, [thread?.id]);
 
@@ -97,8 +186,13 @@ export function ChatWorkspace({
     if (!thread || !text.trim() || sending) return;
     setSending(true);
     try {
-      await onSendMessage({ body: text.trim(), message_type: "TEXT" });
+      await onSendMessage({
+        body: text.trim(),
+        message_type: "TEXT",
+        ...(replyToMsg ? { reply_to_id: replyToMsg.id } : {}),
+      });
       setText("");
+      setReplyToMsg(null);
       onTyping(false);
     } finally {
       setSending(false);
@@ -109,14 +203,80 @@ export function ChatWorkspace({
     if (!file || !thread) return;
     setSending(true);
     try {
+      const processed = type === "IMAGE" ? await compressImageFile(file, { maxDim: 1280, quality: 0.72 }) : file;
       await onSendMessage({
         body: text.trim() || "",
         message_type: type,
-        attachment: file,
+        attachment: processed,
+        ...(replyToMsg ? { reply_to_id: replyToMsg.id } : {}),
       });
       setText("");
+      setReplyToMsg(null);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleStartAudioRecording = async () => {
+    setDictationError("");
+    if (recordingAudio) {
+      audioCancelRef.current = false;
+      if (audioTimerRef.current) clearInterval(audioTimerRef.current);
+      audioTimerRef.current = null;
+      if (audioRecorderRef.current && audioRecorderRef.current.state !== "inactive") {
+        audioRecorderRef.current.stop();
+      }
+      setRecordingAudio(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setDictationError("Audio recording is unavailable on this browser. Switching to Voice Dictation.");
+      handleToggleDictation();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = stream;
+      audioCancelRef.current = false;
+      audioChunksRef.current = [];
+      const mime = getSupportedAudioMime();
+      const opts = { audioBitsPerSecond: 32000 };
+      if (mime) opts.mimeType = mime;
+      let rec;
+      try {
+        rec = new MediaRecorder(stream, opts);
+      } catch {
+        rec = new MediaRecorder(stream);
+      }
+      audioRecorderRef.current = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        if (audioStreamRef.current) {
+          audioStreamRef.current.getTracks().forEach((t) => t.stop());
+          audioStreamRef.current = null;
+        }
+        const wasCancelled = audioCancelRef.current;
+        setRecordingAudio(false);
+        setAudioSeconds(0);
+        if (wasCancelled) return;
+        const usedMime = rec.mimeType || mime || "audio/webm";
+        const ext = usedMime.includes("mp4") ? "m4a" : usedMime.includes("ogg") ? "ogg" : "webm";
+        const blob = new Blob(audioChunksRef.current, { type: usedMime });
+        if (blob.size > 0) {
+          const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: usedMime });
+          await handleFileSelected(file, "AUDIO");
+        }
+      };
+      rec.start(250);
+      setRecordingAudio(true);
+      setAudioSeconds(0);
+      audioTimerRef.current = setInterval(() => {
+        setAudioSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setDictationError("Microphone permission denied. Please allow microphone access to send voice notes.");
     }
   };
 
@@ -279,7 +439,7 @@ export function ChatWorkspace({
 
           {thread && (
             <>
-              <div style={{ position: "relative" }}>
+              <div ref={audioPopoverRef} style={{ position: "relative" }}>
                 <button
                   type="button"
                   onClick={() => setShowAudioPopover((v) => !v)}
@@ -357,7 +517,7 @@ export function ChatWorkspace({
             </>
           )}
 
-          <div style={{ position: "relative" }}>
+          <div ref={accountMenuRef} style={{ position: "relative" }}>
             <button
               type="button"
               onClick={() => setShowAccountMenu((v) => !v)}
@@ -374,49 +534,52 @@ export function ChatWorkspace({
               />
             </button>
             {showAccountMenu && (
-              <div className="msg-popover" style={{ width: "215px" }}>
-                <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--border-color)" }}>
-                  <div style={{ fontWeight: 700, fontSize: "13px" }}>{currentUser?.display_name}</div>
-                  <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>@{currentUser?.username}</div>
-                  <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", marginTop: "4px", fontSize: "11px", fontWeight: 600, color: currentUser?.availability_status === "OFFLINE" ? "var(--text-muted)" : "#10b981" }}>
-                    <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: currentUser?.availability_status === "OFFLINE" ? "#94a3b8" : "#10b981" }} />
-                    {currentUser?.availability_status === "OFFLINE" ? "Offline" : "Online"}
+              <>
+                <div className="msg-profile-popover-backdrop" onClick={() => setShowAccountMenu(false)} aria-hidden="true" />
+                <div className="msg-profile-popover" onClick={(e) => e.stopPropagation()}>
+                  <div style={{ padding: "8px 10px 10px", borderBottom: "1px solid var(--border-color)", marginBottom: "4px" }}>
+                    <div style={{ fontWeight: 700, fontSize: "13.5px" }}>{currentUser?.display_name}</div>
+                    <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>@{currentUser?.username}</div>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", marginTop: "4px", fontSize: "11.5px", fontWeight: 600, color: currentUser?.availability_status === "OFFLINE" ? "var(--text-muted)" : "#10b981" }}>
+                      <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: currentUser?.availability_status === "OFFLINE" ? "#94a3b8" : "#10b981" }} />
+                      {currentUser?.availability_status === "OFFLINE" ? "Offline" : "Online"}
+                    </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAccountMenu(false);
-                    onOpenSettings("profile");
-                  }}
-                  className="msg-popover-item"
-                >
-                  <Settings size={14} /> All Settings
-                </button>
-                {!isGroup && thread?.recipient?.username && (
                   <button
                     type="button"
                     onClick={() => {
                       setShowAccountMenu(false);
-                      onBlockUser(thread.recipient.username);
+                      onOpenSettings("profile");
                     }}
                     className="msg-popover-item"
-                    style={{ color: "#d97706" }}
                   >
-                    Block {thread.recipient.display_name}
+                    <Settings size={14} /> Profile &amp; All Settings
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAccountMenu(false);
-                    onRequestLogout();
-                  }}
-                  className="msg-popover-item danger"
-                >
-                  <LogOut size={14} /> Log Out
-                </button>
-              </div>
+                  {!isGroup && thread?.recipient?.username && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAccountMenu(false);
+                        onBlockUser(thread.recipient.username);
+                      }}
+                      className="msg-popover-item"
+                      style={{ color: "#d97706" }}
+                    >
+                      Block {thread.recipient.display_name}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAccountMenu(false);
+                      onRequestLogout();
+                    }}
+                    className="msg-popover-item danger"
+                  >
+                    <LogOut size={14} /> Log Out
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -448,9 +611,50 @@ export function ChatWorkspace({
               const isMe = m.sender_username === currentUser?.username && !m.is_ai_response;
               const isSpeaking = speakingMsgId === m.id;
               const totalVotes = (m.metadata?.options || []).reduce((acc, o) => acc + (o.voters?.length || 0), 0);
+              const dragOffset = swipingMsg.id === m.id ? swipingMsg.dx : 0;
 
               return (
-                <div key={m.id} className={`msg-bubble-row ${isMe ? "me" : ""}`}>
+                <div
+                  key={m.id}
+                  className={`msg-bubble-row ${isMe ? "me" : ""}`}
+                  style={dragOffset ? { transform: `translateX(${dragOffset}px)` } : undefined}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMsgActionTarget({ msg: m, isMe });
+                  }}
+                  onTouchStart={(e) => {
+                    const touch = e.touches?.[0];
+                    if (!touch) return;
+                    if (touchStateRef.current.timer) clearTimeout(touchStateRef.current.timer);
+                    const timer = setTimeout(() => {
+                      setMsgActionTarget({ msg: m, isMe });
+                    }, 460);
+                    touchStateRef.current = { x: touch.clientX, y: touch.clientY, msgId: m.id, timer };
+                  }}
+                  onTouchMove={(e) => {
+                    const touch = e.touches?.[0];
+                    if (!touch || touchStateRef.current.msgId !== m.id) return;
+                    const dx = touch.clientX - touchStateRef.current.x;
+                    const dy = touch.clientY - touchStateRef.current.y;
+                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+                      if (touchStateRef.current.timer) clearTimeout(touchStateRef.current.timer);
+                    }
+                    if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 14) {
+                      setSwipingMsg({ id: m.id, dx: Math.max(-72, Math.min(72, dx)) });
+                    }
+                  }}
+                  onTouchEnd={() => {
+                    if (touchStateRef.current.timer) clearTimeout(touchStateRef.current.timer);
+                    const finalDx = swipingMsg.id === m.id ? swipingMsg.dx : 0;
+                    setSwipingMsg({ id: null, dx: 0 });
+                    touchStateRef.current = { x: 0, y: 0, msgId: null, timer: null };
+                    if (finalDx > 52) {
+                      setReplyToMsg(m);
+                    } else if (finalDx < -52) {
+                      setDeleteConfirmMsg({ msg: m, isMe });
+                    }
+                  }}
+                >
                   {!isMe && (
                     <Avatar
                       name={m.is_ai_response ? "KU AI" : m.sender_name}
@@ -466,123 +670,162 @@ export function ChatWorkspace({
                       </span>
                     )}
 
-                    <div
-                      className={`msg-bubble ${isMe ? "me" : "other"} ${prefs.density === "compact" ? "compact" : ""}`}
-                      style={chatTypography}
-                    >
-                      {m.message_type === "IMAGE" && m.attachment_url && (
-                        <div style={{ marginBottom: "6px" }}>
-                          {prefs.auto_download_media === "manual" ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLightboxUrl(m.attachment_url);
-                                setLightboxName(m.attachment_name || "kuconnect-image.png");
-                              }}
-                              style={{ background: "rgba(0,0,0,0.1)", border: "none", padding: "6px 10px", borderRadius: "8px", fontSize: "12px" }}
-                            >
-                              Load Image: {m.attachment_name}
-                            </button>
-                          ) : (
-                            <div>
-                              <img
-                                src={m.attachment_url}
-                                alt={m.attachment_name || "Uploaded"}
-                                onClick={() => {
-                                  setLightboxUrl(m.attachment_url);
-                                  setLightboxName(m.attachment_name || "kuconnect-image.png");
-                                }}
-                                style={{ maxHeight: "240px", maxWidth: "100%", borderRadius: "10px", cursor: "pointer", display: "block" }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => downloadImageWithLogo(m.attachment_url, m.attachment_name || "kuconnect-image.png")}
-                                style={{
-                                  marginTop: "6px",
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: "5px",
-                                  border: "none",
-                                  borderRadius: "8px",
-                                  padding: "4px 9px",
-                                  fontSize: "11.5px",
-                                  fontWeight: 600,
-                                  background: "rgba(0,0,0,0.18)",
-                                  color: "inherit",
-                                }}
-                              >
-                                <Download size={12} /> Download
-                              </button>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexDirection: isMe ? "row-reverse" : "row" }}>
+                      <div
+                        className={`msg-bubble ${isMe ? "me" : "other"} ${prefs.density === "compact" ? "compact" : ""}`}
+                        style={chatTypography}
+                      >
+                        {m.reply_to_preview && (
+                          <div className="msg-reply-quote">
+                            <div style={{ fontWeight: 700 }}>{m.reply_to_preview.sender_name || "Reply"}</div>
+                            <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "240px" }}>
+                              {m.reply_to_preview.body}
                             </div>
-                          )}
-                        </div>
-                      )}
+                          </div>
+                        )}
 
-                      {m.message_type === "FILE" && m.attachment_url && (
-                        <a
-                          href={m.attachment_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "8px",
-                            padding: "8px 10px",
-                            borderRadius: "10px",
-                            background: "rgba(0,0,0,0.08)",
-                            fontSize: "12.5px",
-                            marginBottom: "6px",
-                          }}
-                        >
-                          <FileText size={16} />
-                          <span>{m.attachment_name || "Document"}</span>
-                        </a>
-                      )}
+                        {m.deleted_for_everyone ? (
+                          <div style={{ fontStyle: "italic", opacity: 0.72 }}>This message was deleted</div>
+                        ) : (
+                          <>
+                            {m.message_type === "IMAGE" && m.attachment_url && (
+                              <div style={{ marginBottom: "6px" }}>
+                                {prefs.auto_download_media === "manual" ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLightboxUrl(m.attachment_url);
+                                      setLightboxName(m.attachment_name || "kuconnect-image.png");
+                                    }}
+                                    style={{ background: "rgba(0,0,0,0.1)", border: "none", padding: "6px 10px", borderRadius: "8px", fontSize: "12px" }}
+                                  >
+                                    Load Image: {m.attachment_name}
+                                  </button>
+                                ) : (
+                                  <div>
+                                    <img
+                                      src={m.attachment_url}
+                                      alt={m.attachment_name || "Uploaded"}
+                                      onClick={() => {
+                                        setLightboxUrl(m.attachment_url);
+                                        setLightboxName(m.attachment_name || "kuconnect-image.png");
+                                      }}
+                                      style={{ maxHeight: "240px", maxWidth: "100%", borderRadius: "10px", cursor: "pointer", display: "block" }}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => downloadImageWithLogo(m.attachment_url, m.attachment_name || "kuconnect-image.png")}
+                                      style={{
+                                        marginTop: "6px",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "5px",
+                                        border: "none",
+                                        borderRadius: "8px",
+                                        padding: "4px 9px",
+                                        fontSize: "11.5px",
+                                        fontWeight: 600,
+                                        background: "rgba(0,0,0,0.18)",
+                                        color: "inherit",
+                                      }}
+                                    >
+                                      <Download size={12} /> Download
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
 
-                      {m.message_type === "POLL" && m.metadata?.options && (
-                        <div style={{ minWidth: "210px" }}>
-                          <p style={{ margin: "0 0 8px", fontWeight: 700 }}>{m.metadata.question}</p>
-                          {m.metadata.options.map((opt, idx) => {
-                            const votes = opt.voters?.length || 0;
-                            const pct = totalVotes > 0 ? Math.round((votes / totalVotes) * 100) : 0;
-                            const voted = currentUser ? opt.voters?.includes(currentUser.username) : false;
-                            return (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() => onVotePoll(m.id, idx)}
+                            {m.message_type === "AUDIO" && m.attachment_url && (
+                              <div style={{ marginBottom: "6px" }}>
+                                <audio controls preload="metadata" src={m.attachment_url} style={{ maxWidth: "240px", height: "36px" }} />
+                              </div>
+                            )}
+
+                            {m.message_type === "VIDEO" && m.attachment_url && (
+                              <div style={{ marginBottom: "6px" }}>
+                                <video controls playsInline preload="metadata" src={m.attachment_url} style={{ maxWidth: "260px", maxHeight: "220px", borderRadius: "10px", display: "block" }} />
+                              </div>
+                            )}
+
+                            {m.message_type === "FILE" && m.attachment_url && (
+                              <a
+                                href={m.attachment_url}
+                                target="_blank"
+                                rel="noreferrer"
                                 style={{
-                                  width: "100%",
                                   display: "flex",
-                                  justifyContent: "space-between",
-                                  padding: "7px 10px",
-                                  marginBottom: "5px",
-                                  borderRadius: "8px",
-                                  border: voted ? "1px solid #10b981" : "1px solid rgba(148,163,184,0.35)",
-                                  background: voted ? "rgba(16,185,129,0.2)" : "rgba(0,0,0,0.06)",
-                                  fontSize: "12px",
-                                  fontWeight: voted ? 700 : 500,
+                                  alignItems: "center",
+                                  gap: "8px",
+                                  padding: "8px 10px",
+                                  borderRadius: "10px",
+                                  background: "rgba(0,0,0,0.08)",
+                                  fontSize: "12.5px",
+                                  marginBottom: "6px",
                                 }}
                               >
-                                <span>{opt.label}</span>
-                                <span>{pct}% ({votes})</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
+                                <FileText size={16} />
+                                <span>{m.attachment_name || "Document"}</span>
+                              </a>
+                            )}
 
-                      {m.message_type === "STUDY_INVITE" && (
-                        <div style={{ padding: "8px 10px", borderRadius: "10px", background: "rgba(0,0,0,0.08)", marginBottom: "6px", fontSize: "12.5px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 700 }}>
-                            <Calendar size={14} /> {m.metadata?.title || "Study Session"}
-                          </div>
-                          {m.metadata?.date && <div>When: {m.metadata.date}</div>}
-                          {m.metadata?.location && <div>Where: {m.metadata.location}</div>}
-                        </div>
-                      )}
+                            {m.message_type === "POLL" && m.metadata?.options && (
+                              <div style={{ minWidth: "210px" }}>
+                                <p style={{ margin: "0 0 8px", fontWeight: 700 }}>{m.metadata.question}</p>
+                                {m.metadata.options.map((opt, idx) => {
+                                  const votes = opt.voters?.length || 0;
+                                  const pct = totalVotes > 0 ? Math.round((votes / totalVotes) * 100) : 0;
+                                  const voted = currentUser ? opt.voters?.includes(currentUser.username) : false;
+                                  return (
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      onClick={() => onVotePoll(m.id, idx)}
+                                      style={{
+                                        width: "100%",
+                                        display: "flex",
+                                        justifyContent: "space-between",
+                                        padding: "7px 10px",
+                                        marginBottom: "5px",
+                                        borderRadius: "8px",
+                                        border: voted ? "1px solid #10b981" : "1px solid rgba(148,163,184,0.35)",
+                                        background: voted ? "rgba(16,185,129,0.2)" : "rgba(0,0,0,0.06)",
+                                        fontSize: "12px",
+                                        fontWeight: voted ? 700 : 500,
+                                      }}
+                                    >
+                                      <span>{opt.label}</span>
+                                      <span>{pct}% ({votes})</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
 
-                      {m.body && <div style={{ whiteSpace: "pre-wrap" }}>{m.body}</div>}
+                            {m.message_type === "STUDY_INVITE" && (
+                              <div style={{ padding: "8px 10px", borderRadius: "10px", background: "rgba(0,0,0,0.08)", marginBottom: "6px", fontSize: "12.5px" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 700 }}>
+                                  <Calendar size={14} /> {m.metadata?.title || "Study Session"}
+                                </div>
+                                {m.metadata?.date && <div>When: {m.metadata.date}</div>}
+                                {m.metadata?.location && <div>Where: {m.metadata.location}</div>}
+                              </div>
+                            )}
+
+                            {m.body && <div style={{ whiteSpace: "pre-wrap" }}>{m.body}</div>}
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setMsgActionTarget({ msg: m, isMe })}
+                        className="msg-hover-chevron"
+                        title="Message options (Reply / Delete)"
+                        aria-label="Message options"
+                      >
+                        <ChevronUp size={14} />
+                      </button>
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px", fontSize: "11px", color: "var(--text-muted)" }}>
@@ -682,9 +925,31 @@ export function ChatWorkspace({
 
       {thread && (
         <div className="msg-composer">
+          {replyToMsg && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "6px 10px", marginBottom: "8px", borderRadius: "10px", background: "var(--bg-input)", borderLeft: "3px solid var(--brand-blue)", fontSize: "12px" }}>
+              <div style={{ minWidth: 0 }}>
+                <span style={{ fontWeight: 700, color: "var(--brand-blue)" }}>Replying to {replyToMsg.sender_name}: </span>
+                <span style={{ color: "var(--text-muted)" }}>{(replyToMsg.body || replyToMsg.attachment_name || replyToMsg.message_type).slice(0, 80)}</span>
+              </div>
+              <button type="button" onClick={() => setReplyToMsg(null)} className="msg-icon-btn" style={{ width: "24px", height: "24px" }}>
+                <X size={13} />
+              </button>
+            </div>
+          )}
+          {recordingAudio && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "7px 12px", marginBottom: "8px", borderRadius: "12px", background: "rgba(220, 38, 38, 0.14)", color: "#dc2626", fontSize: "12.5px", fontWeight: 700 }}>
+              <span>Recording voice note... 0:{String(audioSeconds).padStart(2, "0")}</span>
+              <div style={{ display: "flex", gap: "8px" }}>
+                <button type="button" onClick={cancelAudioRecording} className="ku-nav-pill" style={{ padding: "4px 10px", fontSize: "12px" }}>Cancel</button>
+                <button type="button" onClick={handleStartAudioRecording} className="ku-btn-primary" style={{ padding: "4px 12px", fontSize: "12px" }}>
+                  <Send size={12} /> Send Voice Note
+                </button>
+              </div>
+            </div>
+          )}
           {dictationError && <p style={{ margin: "0 0 6px", fontSize: "12px", color: "var(--danger)" }}>{dictationError}</p>}
           <form onSubmit={handleSend} className="msg-composer-form" style={{ position: "relative" }}>
-            <div style={{ position: "relative" }}>
+            <div ref={moreMenuRef} style={{ position: "relative" }}>
               <button
                 type="button"
                 onClick={() => setShowMoreMenu((v) => !v)}
@@ -695,7 +960,7 @@ export function ChatWorkspace({
                 <Plus size={16} />
               </button>
               {showMoreMenu && (
-                <div className="msg-popover" style={{ left: 0, right: "auto", bottom: "46px", top: "auto", width: "205px" }}>
+                <div className="msg-popover" style={{ left: 0, right: "auto", bottom: "46px", top: "auto", width: "215px" }}>
                   <button
                     type="button"
                     onClick={() => {
@@ -705,6 +970,17 @@ export function ChatWorkspace({
                     className="msg-popover-item"
                   >
                     <Paperclip size={14} color="#4b6bfb" /> Attach File (.pdf, .py, .js)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      handleToggleDictation();
+                    }}
+                    className="msg-popover-item"
+                  >
+                    {isDictating ? <MicOff size={14} color="#dc2626" /> : <Mic size={14} color="#10b981" />}
+                    {isDictating ? "Stop Voice Dictation" : "Voice to Text Dictation"}
                   </button>
                   <button
                     type="button"
@@ -754,13 +1030,22 @@ export function ChatWorkspace({
             <button
               type="button"
               onClick={() => imageInputRef.current?.click()}
-              title="Upload Image"
+              title="Upload Image (Compressed)"
               className="msg-icon-btn"
             >
               <ImageIcon size={18} />
             </button>
 
-            <div className="msg-composer-input-pill" style={{ position: "relative" }}>
+            <button
+              type="button"
+              onClick={() => setCameraOpen(true)}
+              title="Camera (Photo & Video Compressed)"
+              className="msg-icon-btn"
+            >
+              <Camera size={18} />
+            </button>
+
+            <div ref={emojiMenuRef} className="msg-composer-input-pill" style={{ position: "relative" }}>
               <input
                 type="text"
                 value={text}
@@ -813,11 +1098,12 @@ export function ChatWorkspace({
 
             <button
               type="button"
-              onClick={handleToggleDictation}
-              title="Real-Time Voice Dictation"
-              className={`msg-mic-btn ${isDictating ? "active" : ""}`}
+              onClick={handleStartAudioRecording}
+              title={recordingAudio ? "Stop & Send Voice Note" : "Record Voice Note"}
+              className={`msg-mic-btn ${recordingAudio ? "active" : ""}`}
+              style={recordingAudio ? { background: "#dc2626", color: "#fff" } : undefined}
             >
-              {isDictating ? <MicOff size={16} /> : <Mic size={16} />}
+              {recordingAudio ? <Square size={14} /> : <Mic size={16} />}
             </button>
 
             <button type="submit" disabled={sending || !text.trim()} title="Send Message" className="msg-send-btn">
@@ -826,6 +1112,125 @@ export function ChatWorkspace({
           </form>
         </div>
       )}
+
+      {msgActionTarget && (
+        <div className="ku-modal-backdrop" onClick={() => setMsgActionTarget(null)}>
+          <div className="ku-modal-box" style={{ maxWidth: "340px", background: "var(--bg-popover-solid, var(--bg-surface))" }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+              <h4 style={{ margin: 0, fontSize: "15px" }}>Message Options</h4>
+              <button type="button" onClick={() => setMsgActionTarget(null)} className="msg-icon-btn">
+                <X size={16} />
+              </button>
+            </div>
+            <p style={{ margin: "0 0 12px", fontSize: "12px", color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {msgActionTarget.msg.body || msgActionTarget.msg.attachment_name || msgActionTarget.msg.message_type}
+            </p>
+            <div style={{ display: "grid", gap: "4px" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setReplyToMsg(msgActionTarget.msg);
+                  setMsgActionTarget(null);
+                }}
+                className="msg-popover-item"
+              >
+                <CornerUpLeft size={14} color="#4b6bfb" /> Reply in Chat
+              </button>
+
+              {isGroup && !msgActionTarget.isMe && msgActionTarget.msg.sender_username && onReplyPrivately && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = msgActionTarget.msg;
+                    setMsgActionTarget(null);
+                    onReplyPrivately(
+                      target.sender_username,
+                      `Replying privately to "${(target.body || target.attachment_name || "").slice(0, 80)}": `
+                    );
+                  }}
+                  className="msg-popover-item"
+                >
+                  <CornerUpLeft size={14} color="#10b981" /> Reply Privately (@{msgActionTarget.msg.sender_username})
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const mid = msgActionTarget.msg.id;
+                  setMsgActionTarget(null);
+                  await onDeleteMessage?.(mid, "me");
+                }}
+                className="msg-popover-item danger"
+              >
+                <Trash2 size={14} /> Delete for Me Only
+              </button>
+
+              {msgActionTarget.isMe && !msgActionTarget.msg.deleted_for_everyone && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const mid = msgActionTarget.msg.id;
+                    setMsgActionTarget(null);
+                    await onDeleteMessage?.(mid, "everyone");
+                  }}
+                  className="msg-popover-item danger"
+                >
+                  <Trash2 size={14} /> Delete for Everyone
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteConfirmMsg && (
+        <div className="ku-modal-backdrop" onClick={() => setDeleteConfirmMsg(null)}>
+          <div className="ku-modal-box" style={{ maxWidth: "350px", background: "var(--bg-popover-solid, var(--bg-surface))" }} onClick={(e) => e.stopPropagation()}>
+            <h4 style={{ margin: "0 0 8px" }}>Delete Message?</h4>
+            <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "var(--text-muted)" }}>
+              Choose how you want to remove this message.
+            </p>
+            <div style={{ display: "grid", gap: "8px" }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  const mid = deleteConfirmMsg.msg.id;
+                  setDeleteConfirmMsg(null);
+                  await onDeleteMessage?.(mid, "me");
+                }}
+                className="msg-popover-item danger"
+              >
+                <Trash2 size={14} /> Delete for Me Only
+              </button>
+              {deleteConfirmMsg.isMe && !deleteConfirmMsg.msg.deleted_for_everyone && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const mid = deleteConfirmMsg.msg.id;
+                    setDeleteConfirmMsg(null);
+                    await onDeleteMessage?.(mid, "everyone");
+                  }}
+                  className="msg-popover-item danger"
+                >
+                  <Trash2 size={14} /> Delete for Everyone
+                </button>
+              )}
+              <button type="button" onClick={() => setDeleteConfirmMsg(null)} className="ku-nav-pill" style={{ justifyContent: "center" }}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={async (file, kind) => {
+          await handleFileSelected(file, kind);
+        }}
+      />
 
       {showPollModal && (
         <div className="ku-modal-backdrop">

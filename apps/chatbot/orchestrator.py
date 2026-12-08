@@ -47,8 +47,25 @@ _ACADEMIC_GENERAL_KEYWORDS = re.compile(
     r"calculate|math|algebra|calculus|statistics|physics|chemistry|biology|secondary|olevel|alevel|study\s+tips)\b",
     re.I,
 )
+_VARIATION_KEYWORDS = re.compile(
+    r"\b(fee|fees|tuition|meal|meals|food|dining|hostel|accommodat\w*|calendar|schedule|activity|activities|"
+    r"event|events|semester|registration|bursar|exam|exams|cost|costs|payment|payments|holiday\s+programme)\b",
+    re.I,
+)
 CONTEXT_WEIGHT = 0.4
 MAX_SOURCES = 3
+
+
+def _apply_variation_notice(user_text: str, reply: "Reply") -> None:
+    if reply.intent != ENQUIRY or reply.meta.get("cs_tutor"):
+        return
+    combined = f"{user_text} {reply.text}"
+    if _VARIATION_KEYWORDS.search(combined) and "can change from time to time" not in reply.text.lower() and "subject to change" not in reply.text.lower():
+        reply.text = (
+            reply.text.rstrip()
+            + "\n\n*Note: University activities, fee structures, meal plans, and campus schedules can change from time to time. "
+            "Please confirm the latest updates with the Kampala University Bursar, Academic Registrar, or official campus noticeboard.*"
+        )
 
 
 def is_cs_fundamental_query(text: str) -> bool:
@@ -602,6 +619,7 @@ def answer(session: ChatSession, raw_text, *, user_message: ChatMessage | None =
 
     if replaces is None:
         _track_gaps(text, lang, reply)
+    _apply_variation_notice(text, reply)
     reply.meta = {**(reply.meta or {}), "suggestions": _suggested_help(text, reply)}
     assistant = ChatMessage.objects.create(
         session=session, sender=ChatMessage.Sender.ASSISTANT, content=reply.text,

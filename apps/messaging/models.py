@@ -108,6 +108,8 @@ class DirectMessage(models.Model):
     class MessageType(models.TextChoices):
         TEXT = "TEXT", "Text"
         IMAGE = "IMAGE", "Image"
+        AUDIO = "AUDIO", "Voice Note"
+        VIDEO = "VIDEO", "Video"
         FILE = "FILE", "File"
         POLL = "POLL", "Poll"
         STUDY_INVITE = "STUDY_INVITE", "Study Session Invite"
@@ -116,6 +118,13 @@ class DirectMessage(models.Model):
     thread = models.ForeignKey(MessageThread, on_delete=models.CASCADE, related_name="messages")
     sender = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sent_direct_messages"
+    )
+    reply_to = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="replies"
+    )
+    deleted_for_everyone = models.BooleanField(default=False)
+    deleted_for_users = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name="hidden_direct_messages"
     )
     message_type = models.CharField(max_length=20, choices=MessageType.choices, default=MessageType.TEXT)
     body = models.TextField(max_length=4000, blank=True)
@@ -202,3 +211,61 @@ class MessageReport(models.Model):
 
     def __str__(self):
         return f"MsgReport #{self.id} [{self.status}]"
+
+
+class FriendPost(models.Model):
+    """Ephemeral 10-hour status posts & automated system/quiz headlines."""
+
+    class PostType(models.TextChoices):
+        USER_STATUS = "USER_STATUS", "Friend Status"
+        SYSTEM_UPDATE = "SYSTEM_UPDATE", "System Update"
+        SYSTEM_UPGRADE = "SYSTEM_UPGRADE", "System Upgrade"
+        QUIZ_ALERT = "QUIZ_ALERT", "Quiz Alert"
+
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="friend_posts",
+    )
+    post_type = models.CharField(max_length=24, choices=PostType.choices, default=PostType.USER_STATUS, db_index=True)
+    headline = models.CharField(max_length=160)
+    caption = models.TextField(max_length=1000, blank=True)
+    expires_at = models.DateTimeField(db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"FriendPost #{self.id} ({self.post_type}): {self.headline[:40]}"
+
+
+class FriendPostPhoto(models.Model):
+    post = models.ForeignKey(FriendPost, on_delete=models.CASCADE, related_name="photos")
+    image = models.ImageField(upload_to="friend_posts/%Y/%m/")
+    order = models.PositiveSmallIntegerField(default=1)
+
+    class Meta:
+        ordering = ["order", "id"]
+
+    def __str__(self):
+        return f"Photo #{self.id} on FriendPost #{self.post_id}"
+
+
+class FriendPostComment(models.Model):
+    post = models.ForeignKey(FriendPost, on_delete=models.CASCADE, related_name="comments")
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="friend_post_comments"
+    )
+    body = models.TextField(max_length=600, blank=True)
+    emoji = models.CharField(max_length=16, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"Comment by {self.author.username} on FriendPost #{self.post_id}"

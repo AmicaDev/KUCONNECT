@@ -18,6 +18,7 @@ import { api, sendOfflineBeacon } from "./api";
 import { AppSideNav } from "./components/AppSideNav";
 import { AskAiPopup } from "./components/AskAiPopup";
 import { ChatWorkspace } from "./components/ChatWorkspace";
+import { FriendPostBar } from "./components/FriendPostBar";
 import {
   ChangePasswordModal,
   ChangeUsernameModal,
@@ -64,6 +65,7 @@ export function App() {
   const [groupInvites, setGroupInvites] = useState([]);
   const [contacts, setContacts] = useState([]);
   const [friends, setFriends] = useState([]);
+  const [friendPosts, setFriendPosts] = useState([]);
   const [systemAlerts, setSystemAlerts] = useState([]);
   const [activeThreadId, setActiveThreadId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -94,6 +96,27 @@ export function App() {
 
   const lastMsgIdRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const topMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!topMenuOpen) return;
+    const onOutside = (e) => {
+      if (topMenuRef.current && !topMenuRef.current.contains(e.target)) {
+        setTopMenuOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setTopMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("touchstart", onOutside, { passive: true });
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("touchstart", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [topMenuOpen]);
 
   const showToast = useCallback((msg) => {
     setToastMessage(msg);
@@ -167,6 +190,10 @@ export function App() {
       api
         .getFriends()
         .then(setFriends)
+        .catch(() => {});
+      api
+        .getFriendPosts()
+        .then(setFriendPosts)
         .catch(() => {});
       api
         .getSystemAlerts()
@@ -267,13 +294,21 @@ export function App() {
   useEffect(() => {
     if (!authenticated || (route !== "/messages" && route !== "/messager")) return;
     const msgTimer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
       api.getThreads().then(setThreads).catch(() => {});
       api.getGroupInvites().then(setGroupInvites).catch(() => {});
       if (activeThreadId) {
-        loadMessages(activeThreadId, true);
+        loadMessages(activeThreadId, false);
       }
-    }, 2000);
-    return () => clearInterval(msgTimer);
+    }, 5000);
+    const postTimer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      api.getFriendPosts().then(setFriendPosts).catch(() => {});
+    }, 30000);
+    return () => {
+      clearInterval(msgTimer);
+      clearInterval(postTimer);
+    };
   }, [authenticated, activeThreadId, route, loadMessages]);
 
   useEffect(() => {
@@ -282,10 +317,11 @@ export function App() {
       return;
     }
     const fetchTyping = () => {
+      if (document.visibilityState !== "visible") return;
       api.getTyping(activeThreadId).then((res) => setTypingUsers(res.typing || [])).catch(() => {});
     };
     fetchTyping();
-    const typingTimer = setInterval(fetchTyping, 1200);
+    const typingTimer = setInterval(fetchTyping, 3000);
     return () => clearInterval(typingTimer);
   }, [authenticated, activeThreadId, route]);
 
@@ -310,6 +346,36 @@ export function App() {
       return next;
     });
     api.getThreads().then(setThreads).catch(() => {});
+  };
+
+  const handleDeleteMessage = async (messageId, scope = "me") => {
+    try {
+      const res = await api.deleteMessage(messageId, scope);
+      if (scope === "everyone") {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? res : m)));
+        showToast("Message deleted for everyone");
+      } else {
+        setMessages((prev) => prev.filter((m) => m.id !== messageId));
+        showToast("Message removed for you");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not delete message");
+    }
+  };
+
+  const handleReplyPrivately = async (username, introText = "Hi!") => {
+    try {
+      const res = await api.startThread(username, introText, "DIRECT");
+      const updated = await api.getThreads();
+      setThreads(updated);
+      setActiveThreadId(res.thread_id);
+      setBrowsePanel(false);
+      setActiveSection("all");
+      setMobileShowChat(true);
+      showToast(`Opened private chat with @${username}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not start private reply.");
+    }
   };
 
   const handleConfirmDeleteThread = async () => {
@@ -488,9 +554,15 @@ export function App() {
     const friendUsernames = new Set(friends.map((f) => f.username));
 
     const showCollectionView =
+      activeSection === "friend_posts" ||
       activeSection === "media" ||
       ((activeSection === "starred" || activeSection === "classmates" || activeSection === "friends") &&
         (browsePanel || !activeThreadId));
+
+    const refreshPosts = async () => {
+      const latest = await api.getFriendPosts().catch(() => []);
+      setFriendPosts(latest);
+    };
 
     return (
       <div className="msg-shell">
@@ -512,7 +584,7 @@ export function App() {
           onSelectSection={(sec) => {
             setActiveSection(sec);
             setMobileShowChat(false);
-            setBrowsePanel(["media", "starred", "classmates", "friends"].includes(sec));
+            setBrowsePanel(["friend_posts", "media", "starred", "classmates", "friends"].includes(sec));
           }}
           unreadTotal={unreadTotal}
           unreadThreadsCount={unreadThreadsCount}
@@ -520,6 +592,7 @@ export function App() {
           markedCount={markedCount}
           friendsCount={friends.length}
           favouritesCount={favouritesCount}
+          friendPostsCount={friendPosts.length}
           onOpenAskAi={() => setAskAiOpen(true)}
           onOpenSettings={(tab = "profile") => {
             setSettingsTab(tab);
@@ -544,6 +617,20 @@ export function App() {
           onNavigate={navigate}
           onRequestLogout={() => setLogoutModalOpen(true)}
         />
+
+        {activeSection !== "friend_posts" && (
+          <FriendPostBar
+            posts={friendPosts}
+            currentUser={profile}
+            onOpenFullFeed={() => {
+              setActiveSection("friend_posts");
+              setMobileShowChat(false);
+              setBrowsePanel(true);
+            }}
+            onPostsUpdated={refreshPosts}
+            onToast={showToast}
+          />
+        )}
 
         <div className="msg-body">
           <ThreadListPane
@@ -592,7 +679,15 @@ export function App() {
             mobileHidden={mobileShowChat}
           />
 
-          {showCollectionView ? (
+          {activeSection === "friend_posts" ? (
+            <FriendPostBar
+              posts={friendPosts}
+              currentUser={profile}
+              fullView
+              onPostsUpdated={refreshPosts}
+              onToast={showToast}
+            />
+          ) : showCollectionView ? (
             <SectionPanel
               section={activeSection}
               onJumpToThread={(tid) => {
@@ -631,6 +726,8 @@ export function App() {
                 const updated = await api.votePoll(mid, idx);
                 setMessages((prev) => prev.map((m) => (m.id === mid ? updated : m)));
               }}
+              onDeleteMessage={handleDeleteMessage}
+              onReplyPrivately={handleReplyPrivately}
               onDeleteThread={(t) => setDeleteThreadTarget(t)}
               onUpdateThreadPrefs={async (patch) => {
                 if (!activeThreadId) return;
@@ -871,7 +968,7 @@ export function App() {
             </button>
           </div>
 
-          <div style={{ position: "relative" }}>
+          <div ref={topMenuRef} style={{ position: "relative" }}>
             <button
               type="button"
               onClick={() => setTopMenuOpen((v) => !v)}

@@ -3,7 +3,15 @@ from rest_framework import serializers
 from apps.accounts import presence
 from apps.accounts.models import mask_phone
 
-from .models import DirectMessage, GroupInvite, MessageThread, StarredMessage
+from .models import (
+    DirectMessage,
+    FriendPost,
+    FriendPostComment,
+    FriendPostPhoto,
+    GroupInvite,
+    MessageThread,
+    StarredMessage,
+)
 
 
 class DirectMessageSerializer(serializers.ModelSerializer):
@@ -14,6 +22,7 @@ class DirectMessageSerializer(serializers.ModelSerializer):
     attachment_url = serializers.SerializerMethodField()
     is_starred = serializers.SerializerMethodField()
     is_read = serializers.SerializerMethodField()
+    reply_to_preview = serializers.SerializerMethodField()
 
     class Meta:
         model = DirectMessage
@@ -32,6 +41,8 @@ class DirectMessageSerializer(serializers.ModelSerializer):
             "attachment_mime",
             "attachment_size",
             "metadata",
+            "reply_to_preview",
+            "deleted_for_everyone",
             "is_ai_response",
             "is_starred",
             "is_read",
@@ -46,10 +57,34 @@ class DirectMessageSerializer(serializers.ModelSerializer):
             "sender_avatar_color",
             "sender_avatar_url",
             "attachment_url",
+            "reply_to_preview",
+            "deleted_for_everyone",
             "is_starred",
             "is_read",
             "created_at",
         ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if getattr(instance, "deleted_for_everyone", False):
+            data["body"] = "This message was deleted"
+            data["attachment_url"] = ""
+            data["attachment_name"] = ""
+            data["attachment_mime"] = ""
+            data["metadata"] = {}
+        return data
+
+    def get_reply_to_preview(self, obj):
+        rt = getattr(obj, "reply_to", None)
+        if not rt:
+            return None
+        return {
+            "id": rt.id,
+            "sender_username": rt.sender.username if rt.sender else "",
+            "sender_name": rt.sender.display_name if rt.sender else "",
+            "message_type": rt.message_type,
+            "body": "This message was deleted" if rt.deleted_for_everyone else (rt.body or rt.attachment_name or rt.message_type),
+        }
 
     def get_sender_avatar_color(self, obj) -> str:
         prof = getattr(obj.sender, "student_profile", None)
@@ -279,6 +314,7 @@ class SendMessageSerializer(serializers.Serializer):
     message_type = serializers.ChoiceField(choices=DirectMessage.MessageType.choices, required=False, default=DirectMessage.MessageType.TEXT)
     metadata = serializers.JSONField(required=False, default=dict)
     is_ai_response = serializers.BooleanField(required=False, default=False)
+    reply_to_id = serializers.IntegerField(required=False, allow_null=True)
 
 
 class StartThreadSerializer(serializers.Serializer):
@@ -319,3 +355,80 @@ class GroupInviteSerializer(serializers.ModelSerializer):
 
     def get_member_count(self, obj) -> int:
         return obj.thread.participants.count()
+
+
+class FriendPostPhotoSerializer(serializers.ModelSerializer):
+    url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FriendPostPhoto
+        fields = ["id", "order", "url"]
+
+    def get_url(self, obj) -> str:
+        return obj.image.url if obj.image else ""
+
+
+class FriendPostCommentSerializer(serializers.ModelSerializer):
+    author_username = serializers.CharField(source="author.username", read_only=True)
+    author_name = serializers.CharField(source="author.display_name", read_only=True)
+
+    class Meta:
+        model = FriendPostComment
+        fields = ["id", "author_username", "author_name", "body", "emoji", "created_at"]
+
+
+class FriendPostSerializer(serializers.ModelSerializer):
+    author_username = serializers.SerializerMethodField()
+    author_name = serializers.SerializerMethodField()
+    author_avatar_url = serializers.SerializerMethodField()
+    author_avatar_color = serializers.SerializerMethodField()
+    photos = FriendPostPhotoSerializer(many=True, read_only=True)
+    comments = FriendPostCommentSerializer(many=True, read_only=True)
+    comment_count = serializers.SerializerMethodField()
+    minutes_remaining = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FriendPost
+        fields = [
+            "id",
+            "post_type",
+            "headline",
+            "caption",
+            "author_username",
+            "author_name",
+            "author_avatar_url",
+            "author_avatar_color",
+            "photos",
+            "comments",
+            "comment_count",
+            "created_at",
+            "expires_at",
+            "minutes_remaining",
+        ]
+
+    def get_author_username(self, obj) -> str:
+        return obj.author.username if obj.author else "kuconnect.system"
+
+    def get_author_name(self, obj) -> str:
+        if obj.post_type != FriendPost.PostType.USER_STATUS and not obj.author:
+            return "KUCONNECT System"
+        return obj.author.display_name if obj.author else "KUCONNECT System"
+
+    def get_author_avatar_url(self, obj) -> str:
+        prof = getattr(obj.author, "student_profile", None) if obj.author else None
+        return prof.avatar.url if (prof and prof.avatar) else ""
+
+    def get_author_avatar_color(self, obj) -> str:
+        if obj.post_type != FriendPost.PostType.USER_STATUS:
+            return "#10b981"
+        prof = getattr(obj.author, "student_profile", None) if obj.author else None
+        return prof.avatar_color if prof else "#4b6bfb"
+
+    def get_comment_count(self, obj) -> int:
+        return obj.comments.count()
+
+    def get_minutes_remaining(self, obj) -> int:
+        from django.utils import timezone
+
+        delta = obj.expires_at - timezone.now()
+        return max(0, int(delta.total_seconds() // 60))

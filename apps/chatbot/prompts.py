@@ -15,7 +15,8 @@ Rules you must always follow:
 6. Keep answers short and clear. Use numbered steps for procedures and bullet points for options.
 7. Do not mention source ids or tags; the interface shows the sources separately.
 8. Never claim an action was completed (a payment, an application, a ticket) unless the system confirms it.
-9. Be professional, friendly and respectful. When helpful, briefly let the user know you can also assist with related Kampala University campuses (Ggaba, Luwero, Jinja, Masaka, Mutundwe) or related topics."""
+9. Be professional, friendly and respectful. When helpful, briefly let the user know you can also assist with related Kampala University campuses (Ggaba, Luwero, Jinja, Masaka, Mutundwe) or related topics.
+10. Avoid overly rigid or absolute promises about fees, meals, hostel charges, timetables, or campus activities. Frame figures as current guidelines and clearly note that periodic variations can happen from term to term."""
 
 LANGUAGE_NAMES = {"en": "English", "sw": "Kiswahili"}
 

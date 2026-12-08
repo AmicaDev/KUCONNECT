@@ -256,15 +256,16 @@ REST_FRAMEWORK = {
         "apps.accounts.throttling.RoleAwareUserRateThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
-        "anon": env("THROTTLE_ANON", default="10/min"),
-        "user": env("THROTTLE_USER", default="30/min"),
-        "admin": env("THROTTLE_ADMIN", default="120/min"),
+        "anon": env("THROTTLE_ANON", default="60/min"),
+        "user": env("THROTTLE_USER", default="240/min"),
+        "admin": env("THROTTLE_ADMIN", default="600/min"),
+        "poll": env("THROTTLE_POLL", default="600/min"),
         # Per IP. Campus networks share IPs, so keep this generous; lockout handles guessing.
-        "auth": env("THROTTLE_AUTH", default="20/min"),
+        "auth": env("THROTTLE_AUTH", default="30/min"),
         "ticket": env("THROTTLE_TICKET", default="10/hour"),       # per signed-in user or guest session
         "ticket_ip": env("THROTTLE_TICKET_IP", default="60/hour"),
-        "chat": env("THROTTLE_CHAT", default="20/min"),          # per signed-in user or guest session
-        "chat_ip": env("THROTTLE_CHAT_IP", default="120/min"),   # per IP, generous for shared campus networks
+        "chat": env("THROTTLE_CHAT", default="30/min"),          # per signed-in user or guest session
+        "chat_ip": env("THROTTLE_CHAT_IP", default="240/min"),   # per IP, generous for shared campus networks
     },
     "NUM_PROXIES": env.int("NUM_PROXIES", default=0),
 }

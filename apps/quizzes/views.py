@@ -300,6 +300,17 @@ class AdminQuizListCreateView(APIView):
                 raise ValueError("No valid questions provided")
 
         audit.record("admin.quiz_created", actor=request.user, obj=quiz, new={"title": quiz.title, "course_code": quiz.course_code}, request=request)
+        try:
+            from apps.messaging.views import publish_system_friend_post
+
+            publish_system_friend_post(
+                request.user,
+                "QUIZ_ALERT",
+                f"New Quiz: {quiz.title}",
+                f"{quiz.course_code} ({quiz.department}) — {quiz.difficulty.title()} · {quiz.time_limit_minutes} mins",
+            )
+        except Exception:  # noqa: BLE001
+            pass
         return ok(QuizDetailSerializer(quiz).data, "Quiz created successfully", status=201)
 
 
@@ -478,6 +489,18 @@ class AdminGenerateDailyQuizzesView(APIView):
             new={"date": summary["date"], "created": summary["created"], "total_units": summary["total_units"]},
             request=request,
         )
+        if summary["created"] > 0:
+            try:
+                from apps.messaging.views import publish_system_friend_post
+
+                publish_system_friend_post(
+                    request.user,
+                    "QUIZ_ALERT",
+                    f"Daily Quizzes Ready ({summary['created']} new)",
+                    f"New daily practice quizzes are live across {campus} for {summary['date']}.",
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return ok(
             {
                 "date": summary["date"],
@@ -796,6 +819,17 @@ class StaffQuizManageView(APIView):
                     correct_index=correct_idx,
                     explanation=(q.get("explanation") or "").strip(),
                 )
+        try:
+            from apps.messaging.views import publish_system_friend_post
+
+            publish_system_friend_post(
+                request.user,
+                "QUIZ_ALERT",
+                f"Course Quiz Published: {quiz.title}",
+                f"{course.code} ({course.name}) — Open CS Quizzes to attempt.",
+            )
+        except Exception:  # noqa: BLE001
+            pass
         return ok(QuizDetailSerializer(quiz).data, "Course quiz created", status=201)
 
     def patch(self, request, pk):

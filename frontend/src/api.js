@@ -12,34 +12,64 @@ async function ensureCsrf() {
   return token;
 }
 
+const _inFlightGets = new Map();
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWithBackoff(url, fetchOpts, attempt = 0) {
+  const resp = await fetch(url, fetchOpts);
+  if (resp.status === 429 && attempt < 2) {
+    const retryHeader = Number(resp.headers.get("Retry-After"));
+    const body = await resp.clone().json().catch(() => ({}));
+    const retrySec = Number(body?.data?.retry_after) || (Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 2 * (attempt + 1));
+    const jitter = Math.floor(Math.random() * 450);
+    await sleep(Math.min(10000, retrySec * 1000) + jitter);
+    return fetchWithBackoff(url, fetchOpts, attempt + 1);
+  }
+  return resp;
+}
+
 async function request(url, options = {}) {
   const method = (options.method || "GET").toUpperCase();
-  const headers = {
-    Accept: "application/json",
-    ...(options.headers || {}),
-  };
-  if (method !== "GET" && method !== "HEAD") {
-    headers["X-CSRFToken"] = await ensureCsrf();
-    if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
-      headers["Content-Type"] = "application/json";
+  if (method === "GET" && _inFlightGets.has(url)) {
+    return _inFlightGets.get(url);
+  }
+  const run = async () => {
+    const headers = {
+      Accept: "application/json",
+      ...(options.headers || {}),
+    };
+    if (method !== "GET" && method !== "HEAD") {
+      headers["X-CSRFToken"] = await ensureCsrf();
+      if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
     }
+    const resp = await fetchWithBackoff(url, {
+      ...options,
+      credentials: "include",
+      headers,
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || json.success === false) {
+      const firstErrObj = Array.isArray(json.errors) ? json.errors[0] : null;
+      const firstErr = firstErrObj?.detail || firstErrObj?.message || "";
+      const msg =
+        firstErr && (!json.message || json.message === "Unable to process your request")
+          ? firstErr
+          : json.message || firstErr || `Request failed (${resp.status})`;
+      throw new Error(msg);
+    }
+    return json.data;
+  };
+  if (method === "GET") {
+    const p = run().finally(() => _inFlightGets.delete(url));
+    _inFlightGets.set(url, p);
+    return p;
   }
-  const resp = await fetch(url, {
-    ...options,
-    credentials: "include",
-    headers,
-  });
-  const json = await resp.json().catch(() => ({}));
-  if (!resp.ok || json.success === false) {
-    const firstErrObj = Array.isArray(json.errors) ? json.errors[0] : null;
-    const firstErr = firstErrObj?.detail || firstErrObj?.message || "";
-    const msg =
-      firstErr && (!json.message || json.message === "Unable to process your request")
-        ? firstErr
-        : json.message || firstErr || `Request failed (${resp.status})`;
-    throw new Error(msg);
-  }
-  return json.data;
+  return run();
 }
 
 const asList = (data) => (Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : []);
@@ -279,6 +309,7 @@ export const api = {
       const fd = new FormData();
       if (payload.body) fd.append("body", payload.body);
       if (payload.message_type) fd.append("message_type", payload.message_type);
+      if (payload.reply_to_id) fd.append("reply_to_id", String(payload.reply_to_id));
       if (payload.metadata) fd.append("metadata", JSON.stringify(payload.metadata));
       fd.append("attachment", payload.attachment);
       return request(`/api/v1/messages/threads/${threadId}/send/`, { method: "POST", body: fd });
@@ -288,6 +319,28 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  deleteMessage: (messageId, scope = "me") =>
+    request(`/api/v1/messages/messages/${messageId}/delete/`, {
+      method: "POST",
+      body: JSON.stringify({ scope }),
+    }),
+  getFriendPosts: () => request("/api/v1/messages/friend-posts/"),
+  createFriendPost: ({ headline, caption, photos = [] }) => {
+    const fd = new FormData();
+    if (headline) fd.append("headline", headline);
+    if (caption) fd.append("caption", caption);
+    photos.slice(0, 5).forEach((ph) => {
+      if (ph) fd.append("photos", ph);
+    });
+    return request("/api/v1/messages/friend-posts/", { method: "POST", body: fd });
+  },
+  deleteFriendPost: (postId) =>
+    request(`/api/v1/messages/friend-posts/${postId}/`, { method: "DELETE" }),
+  commentFriendPost: (postId, { body = "", emoji = "" }) =>
+    request(`/api/v1/messages/friend-posts/${postId}/comments/`, {
+      method: "POST",
+      body: JSON.stringify({ body, emoji }),
+    }),
   markRead: (threadId) =>
     request(`/api/v1/messages/threads/${threadId}/mark-read/`, { method: "POST" }),
   updateThreadPrefs: (threadId, prefs) =>

@@ -201,6 +201,13 @@ class AdminSendNotificationView(APIView):
             new={"title": title, "category": category, "target": target, "sent_count": len(notifs)},
             request=request,
         )
+        try:
+            from apps.messaging.views import publish_system_friend_post
+
+            post_type = "SYSTEM_UPGRADE" if category == Notification.Category.SYSTEM_UPGRADE else "SYSTEM_UPDATE"
+            publish_system_friend_post(request.user, post_type, title, message)
+        except Exception:  # noqa: BLE001 - never fail notifications if status feed write fails
+            pass
         return ok(
             {"sent_count": len(notifs), "category": category, "title": title},
             f"Notification sent to {len(notifs)} user(s)",

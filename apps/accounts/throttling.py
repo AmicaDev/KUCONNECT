@@ -22,3 +22,14 @@ class AuthRateThrottle(SimpleRateThrottle):
 
     def get_cache_key(self, request, view):
         return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
+class PollRateThrottle(SimpleRateThrottle):
+    """Generous rate limit for lightweight chat polling, presence, and status feed reads."""
+
+    scope = "poll"
+
+    def get_cache_key(self, request, view):
+        user = getattr(request, "user", None)
+        ident = f"u:{user.pk}" if user is not None and user.is_authenticated else self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}

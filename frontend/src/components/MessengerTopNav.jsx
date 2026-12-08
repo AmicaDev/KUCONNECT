@@ -4,6 +4,7 @@ import {
   Bot,
   Eraser,
   EyeOff,
+  Flame,
   GraduationCap,
   Heart,
   Home,
@@ -34,6 +35,7 @@ export function MessengerTopNav({
   markedCount,
   friendsCount = 0,
   favouritesCount = 0,
+  friendPostsCount = 0,
   onOpenAskAi,
   onOpenSettings,
   onClearCache,
@@ -54,12 +56,22 @@ export function MessengerTopNav({
         setMenuOpen(false);
       }
     };
+    const onKey = (e) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
     document.addEventListener("mousedown", onOutside);
-    return () => document.removeEventListener("mousedown", onOutside);
+    document.addEventListener("touchstart", onOutside, { passive: true });
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("touchstart", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [menuOpen]);
 
   const tabs = [
     { id: "all", label: "All Chats", icon: <MessageSquare size={15} />, badge: unreadTotal },
+    { id: "friend_posts", label: "Friend Post", icon: <Flame size={15} />, badge: friendPostsCount },
     { id: "friends", label: "Friends", icon: <UserCheck size={15} />, badge: friendsCount },
     { id: "favourites", label: "Favourites", icon: <Heart size={15} />, badge: favouritesCount },
     { id: "groups", label: "Group Chats", icon: <Users size={15} />, badge: pendingInvitesCount },

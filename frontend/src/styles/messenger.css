@@ -441,18 +441,41 @@ html.dark .msg-thread-row:hover {
   white-space: nowrap;
 }
 
-/* Context Popover */
+/* Context Popover — always opaque, crisp contrast over chats in light & dark themes */
 .msg-popover {
   position: absolute;
   right: 10px;
   top: 44px;
-  z-index: 40;
-  width: 176px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-color);
+  z-index: 1010;
+  width: 196px;
+  background: var(--bg-popover-solid, var(--bg-surface));
+  color: var(--text-primary);
+  opacity: 1;
+  border: 1px solid var(--popover-border, var(--border-color));
   border-radius: 14px;
   padding: 6px;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--popover-shadow, var(--shadow-lg));
+}
+
+.msg-profile-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1005;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.msg-profile-popover {
+  position: fixed;
+  top: 112px;
+  right: 14px;
+  z-index: 1015;
+  width: min(260px, calc(100vw - 24px));
+  background: var(--bg-popover-solid, #ffffff);
+  color: var(--text-primary);
+  border: 1px solid var(--popover-border, var(--border-color));
+  border-radius: 16px;
+  padding: 10px;
+  box-shadow: var(--popover-shadow, var(--shadow-lg));
 }
 
 .msg-popover-item {
@@ -489,6 +512,7 @@ html.dark .msg-thread-row:hover {
 }
 
 .msg-chat-header {
+  position: relative;
   height: 62px;
   flex-shrink: 0;
   display: flex;
@@ -498,6 +522,7 @@ html.dark .msg-thread-row:hover {
   padding: 0 14px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-color);
+  z-index: 40;
 }
 
 .msg-chat-messages {
@@ -510,9 +535,137 @@ html.dark .msg-thread-row:hover {
 }
 
 .msg-bubble-row {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 8px;
+  transition: transform 0.14s ease;
+}
+
+.msg-hover-chevron {
+  opacity: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: none;
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  flex-shrink: 0;
+}
+
+.msg-bubble-row:hover .msg-hover-chevron,
+.msg-hover-chevron:focus-visible {
+  opacity: 1;
+}
+
+.msg-hover-chevron:hover {
+  background: rgba(75, 107, 251, 0.18);
+  color: var(--brand-blue);
+}
+
+.msg-reply-quote {
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border-left: 3px solid var(--brand-emerald);
+  background: rgba(0, 0, 0, 0.08);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.msg-bubble.me .msg-reply-quote {
+  background: rgba(255, 255, 255, 0.16);
+  border-left-color: #ffffff;
+}
+
+/* Friend Post Headlines Strip & Responsive Container Grid */
+.fp-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-surface-alt);
+  border-bottom: 1px solid var(--border-color);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.fp-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.fp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 5px 11px 5px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.fp-chip-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #ffffff;
+  background: var(--brand-emerald);
+}
+
+.fp-feed-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 16px 32px;
+  background: var(--bg-chat);
+}
+
+.fp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.fp-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+}
+
+.fp-card-cover {
+  width: 100%;
+  height: 170px;
+  object-fit: cover;
+  display: block;
+}
+
+@media (max-width: 480px) {
+  .fp-grid {
+    grid-template-columns: 1fr;
+  }
+  .fp-feed-wrap {
+    padding: 12px 10px 28px;
+  }
 }
 
 .msg-bubble-row.me {

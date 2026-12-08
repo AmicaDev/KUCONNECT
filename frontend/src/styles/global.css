@@ -18,6 +18,9 @@
   --danger-bg: #fef2f2;
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.08);
   --shadow-lg: 0 20px 45px rgba(15, 23, 42, 0.16);
+  --bg-popover-solid: #ffffff;
+  --popover-border: rgba(15, 23, 42, 0.14);
+  --popover-shadow: 0 20px 50px rgba(15, 23, 42, 0.24);
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
@@ -37,6 +40,9 @@ html.dark,
   --text-muted: #94a3b8;
   --border-color: #222222;
   --danger-bg: rgba(127, 29, 29, 0.28);
+  --bg-popover-solid: #16181d;
+  --popover-border: rgba(255, 255, 255, 0.16);
+  --popover-shadow: 0 22px 54px rgba(0, 0, 0, 0.92);
 }
 
 *,

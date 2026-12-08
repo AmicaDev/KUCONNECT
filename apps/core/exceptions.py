@@ -64,4 +64,10 @@ def api_exception_handler(exc, context):
         message = "Unable to process your request"
 
     response.data = {"success": False, "data": None, "message": message, "errors": errors}
+    if response.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        wait = getattr(exc, "wait", None)
+        retry_after = int(wait) + 1 if isinstance(wait, (int, float)) else 5
+        response["Retry-After"] = str(retry_after)
+        response.data["message"] = "High traffic right now. Retrying automatically in a few seconds..."
+        response.data["data"] = {"retry_after": retry_after}
     return response

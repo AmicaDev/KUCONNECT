@@ -68,6 +68,26 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
       .then((d) => setDepartmentsList(Array.isArray(d) ? d : d?.results || []))
       .catch(() => setDepartmentsList([]));
 
+    // Handle full-screen Google OAuth 2.0 redirect (#id_token=...)
+    if (window.location.hash && window.location.hash.includes("id_token=")) {
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const idToken = hashParams.get("id_token");
+      const returnedState = hashParams.get("state");
+      const expectedState = sessionStorage.getItem("ku_google_state");
+      sessionStorage.removeItem("ku_google_state");
+      sessionStorage.removeItem("ku_google_nonce");
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+      if (idToken && (!expectedState || expectedState === returnedState) && !verifiedOnceRef.current) {
+        verifiedOnceRef.current = true;
+        setLoading(true);
+        api
+          .googleLogin(idToken)
+          .then(() => onAuthSuccess())
+          .catch((err) => setError(err.message || "Google sign-in failed."))
+          .finally(() => setLoading(false));
+      }
+    }
+
     // Handle /verify-email?token=...
     const params = new URLSearchParams(window.location.search);
     const token = params.get("token");
@@ -94,35 +114,27 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
       );
       return;
     }
-    const existing = document.getElementById("gsi-script");
-    const runGsi = () => {
-      if (!window.google?.accounts?.id) return;
-      window.google.accounts.id.initialize({
-        client_id: googleCfg.client_id,
-        callback: async (response) => {
-          try {
-            setLoading(true);
-            await api.googleLogin(response.credential);
-            await onAuthSuccess();
-          } catch (err) {
-            setError(err.message || "Google sign-in failed.");
-          } finally {
-            setLoading(false);
-          }
-        },
-      });
-      window.google.accounts.id.prompt();
+    const randomHex = () => {
+      const arr = new Uint8Array(16);
+      window.crypto.getRandomValues(arr);
+      return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
     };
-    if (!existing) {
-      const s = document.createElement("script");
-      s.id = "gsi-script";
-      s.src = "https://accounts.google.com/gsi/client";
-      s.async = true;
-      s.onload = runGsi;
-      document.head.appendChild(s);
-    } else {
-      runGsi();
-    }
+    const nonce = randomHex();
+    const state = randomHex();
+    sessionStorage.setItem("ku_google_nonce", nonce);
+    sessionStorage.setItem("ku_google_state", state);
+
+    const redirectUri = `${window.location.origin}/login`;
+    const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    authUrl.searchParams.set("client_id", googleCfg.client_id);
+    authUrl.searchParams.set("redirect_uri", redirectUri);
+    authUrl.searchParams.set("response_type", "id_token");
+    authUrl.searchParams.set("scope", "openid email profile");
+    authUrl.searchParams.set("prompt", "select_account");
+    authUrl.searchParams.set("nonce", nonce);
+    authUrl.searchParams.set("state", state);
+    setLoading(true);
+    window.location.href = authUrl.toString();
   };
 
   const handleLogin = async (e) => {

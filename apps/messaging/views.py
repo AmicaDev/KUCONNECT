@@ -1,3 +1,4 @@
+from datetime import timedelta
 import json
 import re
 
@@ -12,16 +13,42 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.models import BlockedUser
+from apps.accounts.throttling import PollRateThrottle
 from apps.core.responses import ok
 
-from .models import DirectMessage, GroupInvite, MessageThread, StarredMessage, ThreadReadState, ThreadUserState
+from .models import (
+    DirectMessage,
+    FriendPost,
+    FriendPostComment,
+    FriendPostPhoto,
+    GroupInvite,
+    MessageThread,
+    StarredMessage,
+    ThreadReadState,
+    ThreadUserState,
+)
 from .serializers import (
     DirectMessageSerializer,
+    FriendPostCommentSerializer,
+    FriendPostSerializer,
     GroupInviteSerializer,
     MessageThreadListSerializer,
     SendMessageSerializer,
     StartThreadSerializer,
 )
+
+
+def publish_system_friend_post(author, post_type: str, headline: str, caption: str = "") -> FriendPost:
+    """Publish a 10-hour system update, upgrade, or quiz alert onto the Friend Post feed."""
+    clean_type = post_type if post_type in FriendPost.PostType.values else FriendPost.PostType.SYSTEM_UPDATE
+    return FriendPost.objects.create(
+        author=author,
+        post_type=clean_type,
+        headline=(headline or "KUCONNECT Alert").strip()[:160],
+        caption=(caption or "").strip()[:1000],
+        expires_at=timezone.now() + timedelta(hours=10),
+        is_active=True,
+    )
 
 User = get_user_model()
 
@@ -100,6 +127,7 @@ def _answer_kuconnectai(thread, prompt_raw: str) -> str:
 
 class ThreadListView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PollRateThrottle]
 
     def get(self, request):
         deleted_ids = set(
@@ -249,13 +277,18 @@ class CreateGroupThreadView(APIView):
 
 class ThreadMessagesView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PollRateThrottle]
 
     def get(self, request, pk):
         thread = generics.get_object_or_404(MessageThread, pk=pk)
         if not thread.participants.filter(id=request.user.id).exists():
             return Response({"success": False, "message": "Access denied to thread"}, status=403)
 
-        messages = thread.messages.select_related("sender", "sender__student_profile").order_by("created_at")
+        messages = (
+            thread.messages.exclude(deleted_for_users=request.user)
+            .select_related("sender", "sender__student_profile", "reply_to", "reply_to__sender")
+            .order_by("created_at")
+        )
         starred_ids = set(
             StarredMessage.objects.filter(user=request.user, message__thread=thread).values_list("message_id", flat=True)
         )
@@ -321,20 +354,34 @@ class SendMessageView(APIView):
         body = (serializer.validated_data.get("body") or "").strip()
         msg_type = serializer.validated_data.get("message_type") or DirectMessage.MessageType.TEXT
         metadata = serializer.validated_data.get("metadata") or {}
+        reply_to_id = serializer.validated_data.get("reply_to_id")
+
+        reply_to_obj = None
+        if reply_to_id:
+            reply_to_obj = thread.messages.filter(id=reply_to_id).first()
 
         if not body and not file_obj and msg_type == DirectMessage.MessageType.TEXT:
             return Response({"success": False, "message": "Message body or attachment is required."}, status=400)
 
         if file_obj:
-            if file_obj.size > 15 * 1024 * 1024:
-                return Response({"success": False, "message": "Attachment must be 15 MB or smaller."}, status=400)
-            mime = getattr(file_obj, "content_type", "") or ""
+            mime = (getattr(file_obj, "content_type", "") or "").lower()
+            max_bytes = 25 * 1024 * 1024 if mime.startswith("video/") else 15 * 1024 * 1024
+            if file_obj.size > max_bytes:
+                return Response({"success": False, "message": "Attachment is too large (max 25 MB for compressed video, 15 MB otherwise)."}, status=400)
             if msg_type == DirectMessage.MessageType.TEXT:
-                msg_type = DirectMessage.MessageType.IMAGE if mime.startswith("image/") else DirectMessage.MessageType.FILE
+                if mime.startswith("image/"):
+                    msg_type = DirectMessage.MessageType.IMAGE
+                elif mime.startswith("audio/"):
+                    msg_type = DirectMessage.MessageType.AUDIO
+                elif mime.startswith("video/"):
+                    msg_type = DirectMessage.MessageType.VIDEO
+                else:
+                    msg_type = DirectMessage.MessageType.FILE
 
         msg = DirectMessage.objects.create(
             thread=thread,
             sender=request.user,
+            reply_to=reply_to_obj,
             message_type=msg_type,
             body=body,
             attachment=file_obj,
@@ -392,6 +439,7 @@ class SendMessageView(APIView):
 
 class MarkThreadReadView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PollRateThrottle]
 
     def post(self, request, pk):
         thread = generics.get_object_or_404(MessageThread, pk=pk)
@@ -409,6 +457,7 @@ class MarkThreadReadView(APIView):
 
 class UnreadMessagesCountView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PollRateThrottle]
 
     def get(self, request):
         count = 0
@@ -527,6 +576,7 @@ class ThreadSettingsView(APIView):
 
 class GroupInviteListView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PollRateThrottle]
 
     def get(self, request):
         qs = (
@@ -682,6 +732,7 @@ class GlobalMessageSearchView(APIView):
 
 class TypingIndicatorView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [PollRateThrottle]
 
     def post(self, request, pk):
         thread = generics.get_object_or_404(MessageThread, pk=pk)
@@ -910,3 +961,127 @@ class ModeratorThreadActionView(APIView):
             return Response({"success": False, "message": "Use lock, unlock, or delete."}, status=400)
         audit.record(f"moderator.thread_{action_name}", actor=request.user, obj=thread, request=request)
         return ok({"thread_id": thread.id, "is_locked": thread.is_locked, "is_deleted": thread.is_deleted}, f"Thread {action_name}ed")
+
+
+class DeleteMessageView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from apps.accounts import roles
+
+        msg = generics.get_object_or_404(DirectMessage.objects.select_related("thread"), pk=pk)
+        if not msg.thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied."}, status=403)
+
+        scope = (request.data.get("scope") or "me").strip().lower()
+        if scope == "everyone":
+            if msg.sender_id != request.user.id and request.user.role not in roles.MODERATION_ROLES:
+                return Response({"success": False, "message": "Only the message writer can delete for everyone."}, status=403)
+            if msg.attachment:
+                msg.attachment.delete(save=False)
+            msg.deleted_for_everyone = True
+            msg.body = ""
+            msg.attachment_name = ""
+            msg.attachment_mime = ""
+            msg.attachment_size = None
+            msg.metadata = {}
+            msg.save()
+            return ok(DirectMessageSerializer(msg, context={"request_user": request.user}).data, "Message deleted for everyone")
+
+        msg.deleted_for_users.add(request.user)
+        return ok({"id": msg.id, "scope": "me"}, "Message removed for you")
+
+
+class FriendPostListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [PollRateThrottle]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request):
+        from apps.accounts.models import Friendship
+
+        now = timezone.now()
+        friend_ids = set(
+            Friendship.objects.filter(requester=request.user, status="ACCEPTED").values_list("addressee_id", flat=True)
+        ) | set(
+            Friendship.objects.filter(addressee=request.user, status="ACCEPTED").values_list("requester_id", flat=True)
+        )
+        my_thread_ids = list(
+            request.user.message_threads.filter(is_deleted=False).values_list("id", flat=True)
+        )
+        peer_ids = set(
+            MessageThread.objects.filter(id__in=my_thread_ids).values_list("participants__id", flat=True)
+        )
+        visible_authors = friend_ids | peer_ids | {request.user.id}
+
+        qs = (
+            FriendPost.objects.filter(is_active=True, expires_at__gt=now)
+            .filter(
+                Q(post_type__in=[FriendPost.PostType.SYSTEM_UPDATE, FriendPost.PostType.SYSTEM_UPGRADE, FriendPost.PostType.QUIZ_ALERT])
+                | Q(author_id__in=visible_authors)
+            )
+            .select_related("author", "author__student_profile")
+            .prefetch_related("photos", "comments", "comments__author")
+            .distinct()
+            .order_by("-created_at")[:50]
+        )
+        return ok(FriendPostSerializer(qs, many=True).data)
+
+    def post(self, request):
+        headline = (request.data.get("headline") or "").strip()[:160]
+        caption = (request.data.get("caption") or "").strip()[:1000]
+        photos = request.FILES.getlist("photos")
+        if len(photos) > 5:
+            return Response({"success": False, "message": "A Friend Post can have at most 5 photos."}, status=400)
+        for ph in photos:
+            if ph.size > 10 * 1024 * 1024:
+                return Response({"success": False, "message": "Each photo must be 10 MB or smaller."}, status=400)
+        if not headline and not caption and not photos:
+            return Response({"success": False, "message": "Add a headline, caption, or up to 5 photos."}, status=400)
+
+        post = FriendPost.objects.create(
+            author=request.user,
+            post_type=FriendPost.PostType.USER_STATUS,
+            headline=headline or (caption[:120] if caption else "Photo Status Update"),
+            caption=caption,
+            expires_at=timezone.now() + timedelta(hours=10),
+            is_active=True,
+        )
+        for idx, ph in enumerate(photos, start=1):
+            FriendPostPhoto.objects.create(post=post, image=ph, order=idx)
+
+        post = (
+            FriendPost.objects.select_related("author", "author__student_profile")
+            .prefetch_related("photos", "comments", "comments__author")
+            .get(pk=post.pk)
+        )
+        return ok(FriendPostSerializer(post).data, "Friend Post published (expires in 10 hours)", status=201)
+
+
+class FriendPostDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk):
+        from apps.accounts import roles
+
+        post = generics.get_object_or_404(FriendPost, pk=pk)
+        if post.author_id != request.user.id and request.user.role not in roles.MODERATION_ROLES:
+            return Response({"success": False, "message": "Only the post owner can delete this status."}, status=403)
+        post.is_active = False
+        post.save(update_fields=["is_active"])
+        return ok({"id": post.id}, "Friend Post removed")
+
+
+class FriendPostCommentView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        post = generics.get_object_or_404(FriendPost, pk=pk, is_active=True)
+        if post.expires_at <= timezone.now():
+            return Response({"success": False, "message": "This Friend Post has expired after 10 hours."}, status=410)
+        body = (request.data.get("body") or "").strip()[:600]
+        emoji = (request.data.get("emoji") or "").strip()[:16]
+        if not body and not emoji:
+            return Response({"success": False, "message": "Write a comment or pick an emoji reply."}, status=400)
+        comment = FriendPostComment.objects.create(post=post, author=request.user, body=body, emoji=emoji)
+        return ok(FriendPostCommentSerializer(comment).data, "Reply posted", status=201)
