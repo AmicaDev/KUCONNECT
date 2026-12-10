@@ -7,6 +7,9 @@ import {
   CheckCircle2,
   Database,
   FileUp,
+  FlaskConical,
+  History,
+  Layers,
   LogOut,
   MessageSquare,
   Plus,
@@ -25,12 +28,25 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
   const [qBank, setQBank] = useState([]);
   const [aiCfg, setAiCfg] = useState(null);
   const [telemetry, setTelemetry] = useState(null);
+  const [clusters, setClusters] = useState([]);
+  const [promoteAnswers, setPromoteAnswers] = useState({});
+  const [analytics, setAnalytics] = useState(null);
+  const [sandboxDocId, setSandboxDocId] = useState("");
+  const [sandboxDraftText, setSandboxDraftText] = useState("");
+  const [sandboxQuestion, setSandboxQuestion] = useState("");
+  const [sandboxResult, setSandboxResult] = useState(null);
+  const [sandboxBusy, setSandboxBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [logoutConfirm, setLogoutConfirm] = useState(false);
 
   // Upload RAG doc form
   const [docTitle, setDocTitle] = useState("");
   const [docInst, setDocInst] = useState("UNIVERSITY");
+  const [docApproval, setDocApproval] = useState("APPROVED");
+  const [docEffective, setDocEffective] = useState("");
+  const [docValidUntil, setDocValidUntil] = useState("");
+  const [docDeptScope, setDocDeptScope] = useState("");
+  const [docNotifyStudents, setDocNotifyStudents] = useState(true);
   const [docText, setDocText] = useState("");
   const [docFile, setDocFile] = useState(null);
   const [uploading, setUploading] = useState(false);
@@ -54,6 +70,13 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
         setAiCfg(await api.knowledgeGetAiConfig());
       } else if (t === "telemetry") {
         setTelemetry(await api.knowledgeGetTelemetry());
+      } else if (t === "clusters") {
+        const res = await api.knowledgeGetUnansweredClusters();
+        setClusters(res?.clusters || []);
+      } else if (t === "sandbox") {
+        setDocs((await api.knowledgeGetRagDocs()) || []);
+      } else if (t === "analytics") {
+        setAnalytics(await api.knowledgeGetAnalytics());
       }
     } catch (err) {
       notify(err.message || "Could not load Knowledge Admin data.");
@@ -72,11 +95,19 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
       await api.knowledgeUploadRagDoc({
         title: docTitle.trim(),
         institution_type: docInst,
+        approval_status: docApproval,
+        effective_from: docEffective || undefined,
+        valid_until: docValidUntil || undefined,
+        department_scope: docDeptScope.trim(),
+        notify_students: docNotifyStudents,
         extracted_text: docText.trim(),
         file: docFile,
       });
       setDocTitle("");
       setDocText("");
+      setDocEffective("");
+      setDocValidUntil("");
+      setDocDeptScope("");
       setDocFile(null);
       notify("RAG document uploaded and indexed.");
       loadTab("docs");
@@ -88,10 +119,13 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
   };
 
   const navTabs = [
-    { id: "docs", label: "RAG Documents", icon: <FileUp size={15} /> },
+    { id: "docs", label: "RAG Docs & Versions", icon: <FileUp size={15} /> },
+    { id: "clusters", label: "Query Clusters & FAQ", icon: <Layers size={15} /> },
+    { id: "sandbox", label: "Bot Sandbox", icon: <FlaskConical size={15} /> },
+    { id: "analytics", label: "Deflection Analytics", icon: <BarChart3 size={15} /> },
     { id: "bank", label: "AI Question Banks", icon: <BookOpen size={15} /> },
     { id: "ai_rules", label: "Citations & @AI Rules", icon: <Sliders size={15} /> },
-    { id: "telemetry", label: "Tokens & Query Gaps", icon: <BarChart3 size={15} /> },
+    { id: "telemetry", label: "Tokens & Logs", icon: <Database size={15} /> },
   ];
 
   return (
@@ -144,8 +178,37 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
               <option value="UNIVERSITY">University Knowledge</option>
               <option value="SECONDARY">Secondary School Knowledge</option>
             </select>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+              <select value={docApproval} onChange={(e) => setDocApproval(e.target.value)} className="msg-field-input" style={{ margin: 0 }}>
+                <option value="APPROVED">Approved &amp; Live</option>
+                <option value="PENDING_APPROVAL">Pending Approval</option>
+                <option value="DRAFT">Draft (Sandbox Only)</option>
+              </select>
+              <input
+                type="text"
+                value={docDeptScope}
+                onChange={(e) => setDocDeptScope(e.target.value)}
+                placeholder="Dept scope (e.g. Finance, Registry)"
+                className="msg-field-input"
+                style={{ margin: 0 }}
+              />
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+              <label style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-muted)" }}>
+                Effective From
+                <input type="date" value={docEffective} onChange={(e) => setDocEffective(e.target.value)} className="msg-field-input" style={{ margin: "3px 0 0" }} />
+              </label>
+              <label style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-muted)" }}>
+                Valid Until (Auto-Archives)
+                <input type="date" value={docValidUntil} onChange={(e) => setDocValidUntil(e.target.value)} className="msg-field-input" style={{ margin: "3px 0 0" }} />
+              </label>
+            </div>
             <textarea rows={5} value={docText} onChange={(e) => setDocText(e.target.value)} placeholder="Paste full text or upload a .txt/.md/.csv file below..." className="msg-field-input" />
             <input type="file" onChange={(e) => setDocFile(e.target.files?.[0] || null)} className="msg-field-input" />
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", fontWeight: 600 }}>
+              <input type="checkbox" checked={docNotifyStudents} onChange={(e) => setDocNotifyStudents(e.target.checked)} />
+              Notify students when activated in AI
+            </label>
             <button type="submit" disabled={uploading} className="ku-btn-primary">
               <FileUp size={15} /> {uploading ? "Indexing..." : "Upload & Index Document"}
             </button>
@@ -163,12 +226,43 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
                 <div key={d.id} className="ku-borderless-row" style={{ marginBottom: "10px", flexDirection: "column", alignItems: "stretch" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                     <div>
-                      <strong>{d.title}</strong>
+                      <strong>{d.title}</strong> <span style={{ fontSize: "11px", fontWeight: 700, color: "#0d9488" }}>v{d.version || 1}</span>
                       <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-                        {d.institution_type} · {d.status} · {d.chunk_count} chunks {d.is_archived ? "· ARCHIVED" : ""}
+                        {d.institution_type} · {d.approval_status || d.status} · {d.chunk_count} chunks
+                        {d.valid_until ? ` · Valid until ${d.valid_until}` : ""}
+                        {d.is_expired ? " · EXPIRED" : ""}
+                        {d.is_archived ? " · ARCHIVED" : ""}
                       </div>
                     </div>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      {d.approval_status !== "APPROVED" && !d.is_expired && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.knowledgeUpdateRagDoc(d.id, { action: "approve", notify_students: true });
+                            notify("Document approved, activated in AI & students notified");
+                            loadTab("docs");
+                          }}
+                          className="ku-nav-pill ku-settings-nav-clean"
+                          style={{ fontSize: "11.5px", padding: "5px 9px", color: "#059669" }}
+                        >
+                          <CheckCircle2 size={13} /> Approve
+                        </button>
+                      )}
+                      {Array.isArray(d.revision_history) && d.revision_history.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.knowledgeRollbackRagDoc(d.id);
+                            notify("Rolled back to previous version");
+                            loadTab("docs");
+                          }}
+                          className="ku-nav-pill ku-settings-nav-clean"
+                          style={{ fontSize: "11.5px", padding: "5px 9px" }}
+                        >
+                          <History size={12} /> Rollback
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={async () => {
@@ -343,6 +437,191 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
                 </button>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {tab === "clusters" && (
+        <div className="ku-borderless-card" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h2 style={{ margin: 0, fontSize: "16px" }}>Unanswered Query Clusters &amp; One-Click FAQ Promotion ({clusters.length})</h2>
+            <button type="button" onClick={() => loadTab("clusters")} className="msg-icon-btn"><RefreshCw size={15} /></button>
+          </div>
+          {clusters.length === 0 ? (
+            <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>No open unanswered query clusters right now.</p>
+          ) : (
+            clusters.map((c) => (
+              <div key={c.id} className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "stretch", gap: "8px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                  <strong>{c.question}</strong>
+                  <span style={{ fontSize: "11.5px", fontWeight: 800, color: "#d97706" }}>
+                    Asked {c.occurrences}x · Avg Confidence {c.avg_confidence}
+                  </span>
+                </div>
+                <textarea
+                  rows={2}
+                  value={promoteAnswers[c.id] || ""}
+                  onChange={(e) => setPromoteAnswers((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                  placeholder="Write the official Kampala University answer to publish..."
+                  className="msg-field-input"
+                  style={{ margin: 0 }}
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    disabled={!(promoteAnswers[c.id] || "").trim()}
+                    onClick={async () => {
+                      await api.knowledgePromoteUnansweredCluster({
+                        gap_id: c.id,
+                        question: c.question,
+                        answer: (promoteAnswers[c.id] || "").trim(),
+                        notify_students: true,
+                      });
+                      notify("Promoted to live Knowledge Base FAQ & notified students!");
+                      loadTab("clusters");
+                    }}
+                    className="ku-btn-primary"
+                    style={{ padding: "6px 12px", fontSize: "12px" }}
+                  >
+                    <CheckCircle2 size={13} /> Promote to Live FAQ
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === "sandbox" && (
+        <div className="admin-two-col">
+          <div className="ku-borderless-card" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <h2 style={{ margin: 0, fontSize: "16px" }}>Bot Answer Sandbox (Test Before Publish)</h2>
+            <select value={sandboxDocId} onChange={(e) => setSandboxDocId(e.target.value)} className="msg-field-input" style={{ margin: 0 }}>
+              <option value="">-- Optional: Select a Draft or Live RAG Document --</option>
+              {docs.map((d) => (
+                <option key={d.id} value={d.id}>{d.title} ({d.approval_status || d.status} · v{d.version || 1})</option>
+              ))}
+            </select>
+            <textarea
+              rows={4}
+              value={sandboxDraftText}
+              onChange={(e) => setSandboxDraftText(e.target.value)}
+              placeholder="Or paste draft policy text here to test before uploading..."
+              className="msg-field-input"
+              style={{ margin: 0 }}
+            />
+            <input
+              type="text"
+              value={sandboxQuestion}
+              onChange={(e) => setSandboxQuestion(e.target.value)}
+              placeholder="Sample student question (e.g., What is the late registration deadline?)"
+              className="msg-field-input"
+              style={{ margin: 0 }}
+            />
+            <button
+              type="button"
+              disabled={sandboxBusy || !sandboxQuestion.trim()}
+              onClick={async () => {
+                setSandboxBusy(true);
+                try {
+                  const res = await api.knowledgeSandboxTest({
+                    question: sandboxQuestion.trim(),
+                    document_id: sandboxDocId ? Number(sandboxDocId) : undefined,
+                    draft_text: sandboxDraftText.trim(),
+                  });
+                  setSandboxResult(res);
+                } catch (err) {
+                  notify(err.message || "Sandbox test failed.");
+                } finally {
+                  setSandboxBusy(false);
+                }
+              }}
+              className="ku-btn-primary"
+            >
+              <FlaskConical size={14} /> {sandboxBusy ? "Testing..." : "Run Sandbox Preview"}
+            </button>
+          </div>
+
+          <div className="ku-borderless-card">
+            <h2 style={{ margin: "0 0 10px", fontSize: "16px" }}>Sandbox Preview Output</h2>
+            {!sandboxResult ? (
+              <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
+                Run a sample question against any draft policy to preview how KUCONNECT AI will respond.
+              </p>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px", fontSize: "13px" }}>
+                <div style={{ fontWeight: 700, color: "#0d9488" }}>
+                  Source: {sandboxResult.document_title} · Confidence: {Math.round((sandboxResult.match_confidence || 0) * 100)}%
+                </div>
+                <div style={{ padding: "12px", borderRadius: "12px", background: "rgba(13,148,136,0.08)", border: "1px solid rgba(13,148,136,0.3)", whiteSpace: "pre-wrap" }}>
+                  {sandboxResult.preview_answer}
+                </div>
+                <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                  <strong>Matched Excerpt:</strong> {sandboxResult.matched_excerpt}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "analytics" && analytics && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          <div className="admin-stat-grid">
+            {[
+              { label: "Tier-1 Deflection Rate", val: `${analytics.deflection_rate_pct}%` },
+              { label: "Total AI Enquiries", val: analytics.total_ai_queries },
+              { label: "Deflected Without Escalation", val: analytics.deflected_queries },
+              { label: "Avg Ticket Resolution (hrs)", val: analytics.avg_ticket_resolution_hours },
+            ].map((k) => (
+              <div key={k.label} className="ku-borderless-card">
+                <div style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--text-muted)" }}>{k.label}</div>
+                <div style={{ fontSize: "24px", fontWeight: 800, marginTop: "4px", color: "#0d9488" }}>{k.val}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="admin-two-col">
+            <div className="ku-borderless-card">
+              <h3 style={{ margin: "0 0 10px", fontSize: "15px" }}>Peak Enquiry Hours &amp; Campus Activity</h3>
+              {(analytics.peak_hours || []).map((h) => (
+                <div key={h.hour} className="ku-borderless-row" style={{ marginBottom: "6px" }}>
+                  <span>{h.hour}</span>
+                  <strong>{h.queries} queries</strong>
+                </div>
+              ))}
+              <h4 style={{ margin: "14px 0 8px", fontSize: "13.5px" }}>By Campus</h4>
+              {(analytics.campus_breakdown || []).map((c) => (
+                <div key={c.campus} className="ku-borderless-row" style={{ marginBottom: "6px" }}>
+                  <span>{c.campus}</span>
+                  <strong>{c.queries}</strong>
+                </div>
+              ))}
+            </div>
+
+            <div className="ku-borderless-card">
+              <h3 style={{ margin: "0 0 10px", fontSize: "15px" }}>Expiring / Renewal Alert Docs ({analytics.expiring_docs?.length || 0})</h3>
+              {(analytics.expiring_docs || []).length === 0 ? (
+                <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>All dated policy documents are current.</p>
+              ) : (
+                analytics.expiring_docs.map((d) => (
+                  <div key={d.id} className="ku-borderless-row" style={{ marginBottom: "6px" }}>
+                    <span>{d.title}</span>
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: d.is_expired ? "#dc2626" : "#d97706" }}>
+                      {d.is_expired ? "EXPIRED" : "Expires"} {d.valid_until}
+                    </span>
+                  </div>
+                ))
+              )}
+
+              <h4 style={{ margin: "14px 0 8px", fontSize: "13.5px" }}>Most-Attempted Quizzes</h4>
+              {(analytics.top_quizzes || []).map((q) => (
+                <div key={q.quiz_id} className="ku-borderless-row" style={{ marginBottom: "6px" }}>
+                  <span>{q.course_code}: {q.title}</span>
+                  <strong>{q.attempts} attempts</strong>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

@@ -103,19 +103,20 @@ export function NewChatModal({ open, onClose, onStartChat }) {
   );
 }
 
-const GROUP_REASONS = ["Web Programming", "Hackathon", "Database Project", "Revision Circle", "Research"];
+const GROUP_REASONS = ["Web Programming", "Hackathon", "Database Project", "Revision Circle", "Research","Class discussion"];
 
 export function NewGroupModal({ open, onClose, onCreateGroup }) {
   const [title, setTitle] = useState("");
   const [reason, setReason] = useState("Web Programming");
   const [description, setDescription] = useState("");
+  const [memberQuery, setMemberQuery] = useState("");
   const [users, setUsers] = useState([]);
   const [selected, setSelected] = useState([]);
 
   useEffect(() => {
     if (!open) return;
-    api.getDirectory("", "all").then(setUsers).catch(() => setUsers([]));
-  }, [open]);
+    api.getDirectory(memberQuery, "all").then(setUsers).catch(() => setUsers([]));
+  }, [open, memberQuery]);
 
   if (!open) return null;
 
@@ -136,15 +137,16 @@ export function NewGroupModal({ open, onClose, onCreateGroup }) {
     setTitle("");
     setReason("Web Programming");
     setDescription("");
+    setMemberQuery("");
     setSelected([]);
     onClose();
   };
 
   return (
-    <div className="ku-modal-backdrop">
-      <form onSubmit={handleSubmit} className="ku-modal-box">
+    <div className="ku-modal-backdrop" onClick={onClose}>
+      <form onSubmit={handleSubmit} className="ku-modal-box" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-          <h3 style={{ margin: 0, fontSize: "16px" }}>Create Study / Project Group</h3>
+          <h3 style={{ margin: 0, fontSize: "16px" }}>Create Group Chat</h3>
           <button type="button" onClick={onClose} className="msg-icon-btn"><X size={18} /></button>
         </div>
 
@@ -188,26 +190,108 @@ export function NewGroupModal({ open, onClose, onCreateGroup }) {
           placeholder="Description (optional)"
           style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "8px", background: "var(--bg-input)" }}
         />
-        <p style={{ margin: "0 0 8px", fontSize: "12px", color: "var(--text-muted)" }}>
-          Invited members receive a group request to accept. Type <code>@kuconnectai</code> inside the group to ask AI about your project.
-        </p>
 
-        <div style={{ maxHeight: "150px", overflowY: "auto", border: "1px solid var(--border-color)", borderRadius: "10px", padding: "8px", marginBottom: "12px" }}>
-          {users.length === 0 ? (
-            <p style={{ textAlign: "center", fontSize: "12px", color: "var(--text-muted)" }}>No other registered users yet.</p>
-          ) : (
-            users.map((u) => (
-              <label key={u.id} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "5px", fontSize: "12.5px", cursor: "pointer" }}>
-                <input type="checkbox" checked={selected.includes(u.username)} onChange={() => toggleUser(u.username)} />
-                <span>{u.display_name} (@{u.username})</span>
-              </label>
-            ))
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+          <span style={{ fontSize: "12px", fontWeight: 700 }}>
+            Mark Members to Invite ({selected.length} marked)
+          </span>
+          {selected.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelected([])}
+              style={{ border: "none", background: "transparent", color: "var(--danger)", fontSize: "11.5px", fontWeight: 700 }}
+            >
+              Clear all
+            </button>
           )}
         </div>
 
+        {selected.length > 0 && (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "5px", marginBottom: "8px" }}>
+            {selected.map((uname) => (
+              <span
+                key={uname}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  padding: "3px 8px",
+                  borderRadius: "999px",
+                  background: "rgba(16, 185, 129, 0.16)",
+                  color: "#059669",
+                  fontSize: "11.5px",
+                  fontWeight: 700,
+                }}
+              >
+                @{uname}
+                <button
+                  type="button"
+                  onClick={() => toggleUser(uname)}
+                  style={{ border: "none", background: "transparent", padding: 0, color: "inherit", fontWeight: 800 }}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="msg-search-input-wrap" style={{ marginBottom: "8px" }}>
+          <Search size={14} color="#64748b" />
+          <input
+            type="text"
+            value={memberQuery}
+            onChange={(e) => setMemberQuery(e.target.value)}
+            placeholder="Search students or lecturers to mark..."
+          />
+        </div>
+
+        <div style={{ maxHeight: "155px", overflowY: "auto", border: "1px solid var(--border-color)", borderRadius: "10px", padding: "6px", marginBottom: "10px" }}>
+          {users.length === 0 ? (
+            <p style={{ textAlign: "center", fontSize: "12px", color: "var(--text-muted)" }}>No matching registered users found.</p>
+          ) : (
+            users.map((u) => {
+              const isMarked = selected.includes(u.username);
+              return (
+                <label
+                  key={u.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    padding: "6px 8px",
+                    borderRadius: "8px",
+                    marginBottom: "2px",
+                    fontSize: "12.5px",
+                    cursor: "pointer",
+                    background: isMarked ? "rgba(16, 185, 129, 0.12)" : "transparent",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+                    <input type="checkbox" checked={isMarked} onChange={() => toggleUser(u.username)} />
+                    <Avatar name={u.display_name || u.username} url={u.avatar_url} color={u.avatar_color} size="sm" />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{u.display_name}</div>
+                      <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>@{u.username}</div>
+                    </div>
+                  </div>
+                  {isMarked && <Check size={14} color="#10b981" />}
+                </label>
+              );
+            })
+          )}
+        </div>
+
+        <p style={{ margin: "0 0 10px", fontSize: "11.5px", color: "var(--text-muted)" }}>
+          Marked members receive a group request to accept. Type <code>@kuconnectai</code> inside the group to ask AI.
+        </p>
+
         <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
           <button type="button" onClick={onClose} className="ku-nav-pill">Cancel</button>
-          <button type="submit" className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Create &amp; Send Requests</button>
+          <button type="submit" className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>
+            {selected.length > 0 ? `Create Group (${selected.length} marked)` : "Create Group"}
+          </button>
         </div>
       </form>
     </div>
@@ -375,14 +459,20 @@ export function SectionPanel({ section, onJumpToThread, onStartDirectChat, onSav
   const [classmates, setClassmates] = useState([]);
   const [friends, setFriends] = useState([]);
   const [people, setPeople] = useState([]);
+  const [discovery, setDiscovery] = useState({ matched_peers: [], matched_groups: [] });
+  const [joiningId, setJoiningId] = useState(null);
 
   useEffect(() => {
     if (section === "media") api.getMedia().then(setItems).catch(() => {});
     if (section === "starred") api.getStarred().then(setItems).catch(() => {});
-    if (section === "classmates") api.getDirectory("", "classmates").then(setClassmates).catch(() => {});
+    if (section === "classmates") {
+      api.getDirectory("", "classmates").then(setClassmates).catch(() => {});
+      api.getStudyDiscovery().then((d) => setDiscovery(d || { matched_peers: [], matched_groups: [] })).catch(() => {});
+    }
     if (section === "friends") {
       api.getFriends().then(setFriends).catch(() => {});
       api.getPeopleYouMayKnow().then(setPeople).catch(() => {});
+      api.getStudyDiscovery().then((d) => setDiscovery(d || { matched_peers: [], matched_groups: [] })).catch(() => {});
     }
   }, [section]);
 
@@ -504,21 +594,83 @@ export function SectionPanel({ section, onJumpToThread, onStartDirectChat, onSav
   if (section === "classmates") {
     return (
       <div className="ku-container" style={{ overflowY: "auto", flex: 1 }}>
-        <h2 style={{ margin: "0 0 6px" }}>Classmates</h2>
+        <h2 style={{ margin: "0 0 6px" }}>Classmates &amp; Study Discovery</h2>
         <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
-          Registered students matching your University and Department.
+          Verified course study groups and students matched to your programme, department, and campus.
         </p>
-        {classmates.length === 0 ? (
+
+        {discovery.matched_groups?.length > 0 && (
+          <div style={{ marginBottom: "22px" }}>
+            <h3 style={{ margin: "0 0 10px", fontSize: "15.5px" }}>Recommended Course Study Groups</h3>
+            <div className="ku-quiz-grid">
+              {discovery.matched_groups.map((g) => (
+                <div key={g.id} className="ku-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: "14px" }}>{g.title}</div>
+                    <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                      {g.course_code ? `${g.course_code} · ` : ""}{g.member_count} members{g.reason ? ` · ${g.reason}` : ""}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={joiningId === g.id}
+                    onClick={async () => {
+                      setJoiningId(g.id);
+                      try {
+                        const res = await api.joinGroupThread(g.id);
+                        setDiscovery((prev) => ({
+                          ...prev,
+                          matched_groups: prev.matched_groups.filter((x) => x.id !== g.id),
+                        }));
+                        if (res?.thread_id) onJumpToThread?.(res.thread_id);
+                      } finally {
+                        setJoiningId(null);
+                      }
+                    }}
+                    className="ku-btn-primary"
+                    style={{ padding: "6px 12px", fontSize: "12px", flexShrink: 0 }}
+                  >
+                    {joiningId === g.id ? "Joining..." : "Join Group"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <h3 style={{ margin: "0 0 10px", fontSize: "15.5px" }}>Course-Matched Study Partners</h3>
+        {(discovery.matched_peers?.length > 0 ? discovery.matched_peers : classmates).length === 0 ? (
           <p style={{ color: "var(--text-muted)" }}>No registered classmates found yet.</p>
         ) : (
           <div className="ku-quiz-grid">
-            {classmates.map((c) => (
+            {(discovery.matched_peers?.length > 0 ? discovery.matched_peers : classmates).map((c) => (
               <div key={c.id} className="ku-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                   <Avatar name={c.display_name} url={c.avatar_url} color={c.avatar_color} size="md" status={c.availability_status} showStatus />
                   <div>
                     <div style={{ fontWeight: 700, fontSize: "14px" }}>{c.display_name}</div>
-                    <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>{c.programme || `@${c.username}`}</div>
+                    <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                      {c.programme || c.department || `@${c.username}`}
+                    </div>
+                    {Array.isArray(c.match_reasons) && c.match_reasons.length > 0 && (
+                      <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "4px" }}>
+                        {c.match_reasons.map((r) => (
+                          <span
+                            key={r}
+                            style={{
+                              fontSize: "10px",
+                              fontWeight: 700,
+                              padding: "1px 6px",
+                              borderRadius: "999px",
+                              background: "rgba(13, 148, 136, 0.14)",
+                              color: "#0d9488",
+                            }}
+                          >
+                            {r}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: "4px" }}>

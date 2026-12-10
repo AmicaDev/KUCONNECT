@@ -1,5 +1,6 @@
 from datetime import timedelta
 import json
+import math
 import re
 
 from django.contrib.auth import get_user_model
@@ -17,11 +18,14 @@ from apps.accounts.throttling import PollRateThrottle
 from apps.core.responses import ok
 
 from .models import (
+    ContactUnmaskGrant,
     DirectMessage,
     FriendPost,
     FriendPostComment,
     FriendPostPhoto,
+    FriendPostVideoSlide,
     GroupInvite,
+    MessageReaction,
     MessageThread,
     StarredMessage,
     ThreadReadState,
@@ -60,7 +64,7 @@ KUCONNECT_AI_CAPABILITIES = (
     "Type `@kuconnectai` followed by your project question or task!"
 )
 
-_MENTION_RE = re.compile(r"@(?:kuconnectai|ku-ai|ai)\b", re.I)
+_MENTION_RE = re.compile(r"@(?:kuconnectai|kuconnect|ku-ai|ku-bot|ai)\b", re.I)
 
 
 def _match_group_auto_reply(cfg, body: str) -> str | None:
@@ -291,6 +295,7 @@ class ThreadMessagesView(APIView):
         messages = (
             thread.messages.exclude(deleted_for_users=request.user)
             .select_related("sender", "sender__student_profile", "reply_to", "reply_to__sender")
+            .prefetch_related("reactions", "reactions__user")
             .order_by("created_at")
         )
         starred_ids = set(
@@ -305,6 +310,13 @@ class ThreadMessagesView(APIView):
             if st.last_read_message_id and st.last_read_message_id > other_read_max_id:
                 other_read_max_id = st.last_read_message_id
 
+        from apps.accounts import presence
+
+        other_online = any(
+            presence.is_user_online(p, profile=getattr(p, "student_profile", None))
+            for p in thread.participants.exclude(id=request.user.id).select_related("student_profile")
+        )
+
         serializer = DirectMessageSerializer(
             messages,
             many=True,
@@ -312,6 +324,7 @@ class ThreadMessagesView(APIView):
                 "request_user": request.user,
                 "starred_ids": starred_ids,
                 "other_read_max_id": other_read_max_id,
+                "other_online": other_online,
             },
         )
         return ok(serializer.data)
@@ -489,11 +502,25 @@ class ThreadPreferencesView(APIView):
         for field in ("is_muted", "is_pinned", "is_archived", "is_marked", "is_favourite", "tts_auto_read", "tts_speed"):
             if field in request.data:
                 setattr(state, field, request.data[field])
+        if "mute_hours" in request.data:
+            try:
+                hours = float(request.data.get("mute_hours") or 0)
+            except (TypeError, ValueError):
+                hours = 0
+            if hours > 0:
+                state.muted_until = timezone.now() + timedelta(hours=min(hours, 168))
+                state.is_muted = True
+            else:
+                state.muted_until = None
+                state.is_muted = False
+        elif "is_muted" in request.data and not request.data["is_muted"]:
+            state.muted_until = None
         state.save()
         return ok(
             {
                 "thread_id": thread.id,
-                "is_muted": state.is_muted,
+                "is_muted": bool(state.is_muted or (state.muted_until and state.muted_until > timezone.now())),
+                "muted_until": state.muted_until.isoformat() if state.muted_until and state.muted_until > timezone.now() else None,
                 "is_pinned": state.is_pinned,
                 "is_archived": state.is_archived,
                 "is_marked": state.is_marked,
@@ -1025,7 +1052,7 @@ class FriendPostListCreateView(APIView):
                 | Q(author_id__in=visible_authors)
             )
             .select_related("author", "author__student_profile")
-            .prefetch_related("photos", "comments", "comments__author")
+            .prefetch_related("photos", "video_slides", "comments", "comments__author")
             .distinct()
             .order_by("-created_at")[:50]
         )
@@ -1035,28 +1062,54 @@ class FriendPostListCreateView(APIView):
         headline = (request.data.get("headline") or "").strip()[:160]
         caption = (request.data.get("caption") or "").strip()[:1000]
         photos = request.FILES.getlist("photos")
+        video = request.FILES.get("video")
+        try:
+            video_duration = max(0.0, float(request.data.get("video_duration_seconds") or 0.0))
+        except (TypeError, ValueError):
+            video_duration = 0.0
+
         if len(photos) > 5:
             return Response({"success": False, "message": "A Friend Post can have at most 5 photos."}, status=400)
         for ph in photos:
             if ph.size > 10 * 1024 * 1024:
                 return Response({"success": False, "message": "Each photo must be 10 MB or smaller."}, status=400)
-        if not headline and not caption and not photos:
-            return Response({"success": False, "message": "Add a headline, caption, or up to 5 photos."}, status=400)
+        if video:
+            if video.size > 40 * 1024 * 1024:
+                return Response({"success": False, "message": "Status video must be 40 MB or smaller."}, status=400)
+            if video_duration > 180.0:
+                return Response({"success": False, "message": "Status videos cannot exceed 3 minutes (180 seconds)."}, status=400)
+        if not headline and not caption and not photos and not video:
+            return Response({"success": False, "message": "Add a headline, caption, up to 5 photos, or a status video."}, status=400)
 
         post = FriendPost.objects.create(
             author=request.user,
             post_type=FriendPost.PostType.USER_STATUS,
-            headline=headline or (caption[:120] if caption else "Photo Status Update"),
+            headline=headline or (caption[:120] if caption else ("Video Status Update" if video else "Photo Status Update")),
             caption=caption,
+            video=video,
+            video_duration_seconds=round(min(180.0, video_duration), 2) if video else 0.0,
             expires_at=timezone.now() + timedelta(hours=10),
             is_active=True,
         )
         for idx, ph in enumerate(photos, start=1):
             FriendPostPhoto.objects.create(post=post, image=ph, order=idx)
 
+        if video:
+            dur = min(180.0, video_duration) if video_duration > 0 else 60.0
+            slide_count = min(3, max(1, math.ceil(dur / 60.0)))
+            for idx in range(slide_count):
+                start_s = float(idx * 60)
+                end_s = round(min(dur, float((idx + 1) * 60)), 2)
+                FriendPostVideoSlide.objects.create(
+                    post=post,
+                    order=idx + 1,
+                    start_seconds=start_s,
+                    end_seconds=end_s,
+                )
+
         post = (
             FriendPost.objects.select_related("author", "author__student_profile")
-            .prefetch_related("photos", "comments", "comments__author")
+            .prefetch_related("photos", "video_slides", "comments", "comments__author")
             .get(pk=post.pk)
         )
         return ok(FriendPostSerializer(post).data, "Friend Post published (expires in 10 hours)", status=201)
@@ -1089,3 +1142,212 @@ class FriendPostCommentView(APIView):
             return Response({"success": False, "message": "Write a comment or pick an emoji reply."}, status=400)
         comment = FriendPostComment.objects.create(post=post, author=request.user, body=body, emoji=emoji)
         return ok(FriendPostCommentSerializer(comment).data, "Reply posted", status=201)
+
+
+class ToggleReactionView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        msg = generics.get_object_or_404(DirectMessage.objects.select_related("thread"), pk=pk)
+        if not msg.thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied."}, status=403)
+        emoji = (request.data.get("emoji") or "").strip()[:16]
+        if not emoji:
+            return Response({"success": False, "message": "Emoji is required."}, status=400)
+        existing = MessageReaction.objects.filter(message=msg, user=request.user, emoji=emoji).first()
+        if existing:
+            existing.delete()
+        else:
+            MessageReaction.objects.create(message=msg, user=request.user, emoji=emoji)
+        msg = DirectMessage.objects.prefetch_related("reactions").get(pk=msg.pk)
+        return ok(
+            {"message_id": msg.id, "reactions": DirectMessageSerializer(msg, context={"request_user": request.user}).data["reactions"]},
+            "Reaction updated",
+        )
+
+
+class TogglePinMessageView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from apps.accounts import roles
+
+        msg = generics.get_object_or_404(DirectMessage.objects.select_related("thread"), pk=pk)
+        if not msg.thread.participants.filter(id=request.user.id).exists():
+            return Response({"success": False, "message": "Access denied."}, status=403)
+        if msg.thread.thread_type in (MessageThread.Type.GROUP, MessageThread.Type.CAMPUS_CHANNEL):
+            allowed = (
+                msg.thread.created_by_id == request.user.id
+                or request.user.role in (roles.ADMIN_ROLES | roles.MODERATION_ROLES | roles.TEACHING_STAFF_ROLES)
+            )
+            if not allowed:
+                return Response({"success": False, "message": "Only group admins, moderators, or lecturers can pin notices."}, status=403)
+        msg.is_pinned = not msg.is_pinned
+        msg.pinned_by = request.user if msg.is_pinned else None
+        msg.save(update_fields=["is_pinned", "pinned_by"])
+        return ok({"message_id": msg.id, "is_pinned": msg.is_pinned}, "Message pinned" if msg.is_pinned else "Message unpinned")
+
+
+class ContactUnmaskView(APIView):
+    """Per-chat contact unmasking: reveal phone strictly to one approved chat partner."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        peer_username = (request.data.get("peer_username") or "").strip()
+        action_name = (request.data.get("action") or "").strip().lower()
+        peer = User.objects.filter(username__iexact=peer_username, is_active=True).first()
+        if not peer or peer.id == request.user.id:
+            return Response({"success": False, "message": "Valid chat peer username is required."}, status=404)
+
+        if action_name == "request":
+            grant, _ = ContactUnmaskGrant.objects.get_or_create(
+                owner=peer,
+                viewer=request.user,
+                defaults={"status": ContactUnmaskGrant.Status.REQUESTED},
+            )
+            if grant.status == ContactUnmaskGrant.Status.REVOKED:
+                grant.status = ContactUnmaskGrant.Status.REQUESTED
+                grant.save(update_fields=["status", "updated_at"])
+            return ok({"peer_username": peer.username, "status": grant.status}, "Contact unmask requested")
+
+        if action_name == "approve":
+            grant, _ = ContactUnmaskGrant.objects.update_or_create(
+                owner=request.user,
+                viewer=peer,
+                defaults={"status": ContactUnmaskGrant.Status.APPROVED},
+            )
+            return ok({"peer_username": peer.username, "status": grant.status}, f"Your contact is now visible only to @{peer.username}")
+
+        if action_name == "revoke":
+            grant, _ = ContactUnmaskGrant.objects.update_or_create(
+                owner=request.user,
+                viewer=peer,
+                defaults={"status": ContactUnmaskGrant.Status.REVOKED},
+            )
+            return ok({"peer_username": peer.username, "status": grant.status}, f"Your contact is masked again for @{peer.username}")
+
+        return Response({"success": False, "message": "Action must be request, approve, or revoke."}, status=400)
+
+
+class StudyDiscoveryView(APIView):
+    """Match students with course-matched study partners and verified course/campus study groups."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.accounts.models import BlockedUser
+
+        prof = getattr(request.user, "student_profile", None)
+        my_dept = (prof.department or "").strip().lower() if prof else ""
+        my_prog = (prof.programme or "").strip().lower() if prof else ""
+        my_campus = (prof.campus or "").strip().lower() if prof else ""
+        my_inst = (prof.institution_type or "UNIVERSITY").strip().upper() if prof else "UNIVERSITY"
+
+        blocked_ids = set(
+            BlockedUser.objects.filter(blocker=request.user).values_list("blocked_id", flat=True)
+        ) | set(
+            BlockedUser.objects.filter(blocked=request.user).values_list("blocker_id", flat=True)
+        )
+
+        peers_qs = (
+            User.objects.filter(is_active=True)
+            .exclude(id=request.user.id)
+            .exclude(id__in=blocked_ids)
+            .exclude(role__in=["ADMIN", "SUPERADMIN"])
+            .select_related("student_profile")[:100]
+        )
+
+        matched_peers = []
+        for u in peers_qs:
+            p = getattr(u, "student_profile", None)
+            reasons = []
+            score = 0
+            if p:
+                if my_prog and (p.programme or "").strip().lower() == my_prog:
+                    reasons.append("Same Programme")
+                    score += 3
+                if my_dept and (p.department or "").strip().lower() == my_dept:
+                    reasons.append("Same Department")
+                    score += 2
+                if my_campus and (p.campus or "").strip().lower() == my_campus:
+                    reasons.append("Same Campus")
+                    score += 1
+            if not reasons:
+                reasons.append("Verified KU Peer")
+            matched_peers.append(
+                {
+                    "id": u.id,
+                    "username": u.username,
+                    "display_name": u.get_full_name() or u.username,
+                    "role": u.role,
+                    "campus": p.campus if p else "",
+                    "department": p.department if p else "",
+                    "programme": p.programme if p else "",
+                    "year_of_study": p.year_of_study if p else None,
+                    "avatar_color": p.avatar_color if p else "#4b6bfb",
+                    "match_reasons": reasons,
+                    "_score": score,
+                }
+            )
+        matched_peers.sort(key=lambda x: (-x["_score"], x["display_name"]))
+        for item in matched_peers:
+            item.pop("_score", None)
+
+        my_group_ids = set(
+            request.user.message_threads.filter(is_deleted=False).values_list("id", flat=True)
+        )
+        groups_qs = (
+            MessageThread.objects.filter(
+                thread_type__in=["GROUP", "CAMPUS_CHANNEL"],
+                is_deleted=False,
+                is_locked=False,
+            )
+            .exclude(id__in=my_group_ids)
+            .select_related("course")
+            .prefetch_related("participants")
+            .order_by("-last_message_at", "-created_at")[:30]
+        )
+        matched_groups = []
+        for g in groups_qs:
+            g_score = 0
+            if g.institution_type == my_inst:
+                g_score += 2
+            if g.course and my_dept and my_dept in (g.course.department.name or "").lower():
+                g_score += 3
+            matched_groups.append(
+                {
+                    "id": g.id,
+                    "title": g.title or "Study Group",
+                    "thread_type": g.thread_type,
+                    "reason": g.reason or "",
+                    "course_code": g.course.code if g.course else "",
+                    "institution_type": g.institution_type,
+                    "member_count": g.participants.count(),
+                    "is_readonly_announcements": g.is_readonly_announcements,
+                    "_score": g_score,
+                }
+            )
+        matched_groups.sort(key=lambda x: (-x["_score"], -x["member_count"]))
+        for item in matched_groups:
+            item.pop("_score", None)
+
+        return ok({"matched_peers": matched_peers[:15], "matched_groups": matched_groups[:15]})
+
+
+class JoinGroupThreadView(APIView):
+    """Join an open course/study group discovered via Study Discovery."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        thread = generics.get_object_or_404(
+            MessageThread,
+            pk=pk,
+            thread_type__in=["GROUP", "CAMPUS_CHANNEL"],
+            is_deleted=False,
+        )
+        if thread.is_locked:
+            return Response({"success": False, "message": "This group is currently locked."}, status=403)
+        thread.participants.add(request.user)
+        return ok({"thread_id": thread.id, "title": thread.title}, f"Joined {thread.title}")

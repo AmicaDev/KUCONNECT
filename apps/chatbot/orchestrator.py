@@ -35,11 +35,12 @@ security_log = logging.getLogger("ku.security")
 _PRONOUNS = re.compile(r"\b(it|its|that|this|they|them|their|there|those|these|hiyo|huo|hilo|hiki|hizo|yake|wake|lake)\b", re.I)
 _CONNECTOR = re.compile(r"^\s*(and|also|what about|how about|vipi kuhusu|na)\b", re.I)
 _CS_KEYWORDS = re.compile(
-    r"\b(python|javascript|js|java|vb\.?net|visual\s+basic|sql|mysql|postgres|postgresql|sqlite|database|"
+    r"\b(python|c\+\+|cpp|\bc\b|c#|javascript|typescript|js|ts|java|vb\.?net|visual\s+basic|php|sql|mysql|postgres|postgresql|sqlite|database|"
     r"query|select\s+from|join|primary\s+key|foreign\s+key|normali[sz]ation|1nf|2nf|3nf|crud|table|"
     r"loop|for\s+loop|while\s+loop|if\s+else|function|method|class|object|array|list|dict|dictionary|"
-    r"hashmap|string|variable|recursion|algorithm|binary\s+search|sort|sorting|stack|queue|code|syntax|program|debug|"
-    r"html|css|react|api|http|json|oop|inheritance|polymorphism|erd|schema)\b",
+    r"hashmap|string|variable|recursion|algorithm|binary\s+search|sort|sorting|stack|queue|linked\s+list|tree|graph|big\s*o|"
+    r"pointer|struct|malloc|memory|compiler|code|syntax|program|debug|error|exception|traceback|async|promise|git|"
+    r"html|css|react|django|flask|api|http|json|oop|inheritance|polymorphism|erd|schema|tcp|ip|dns|network|operating\s+system|thread|process|deadlock)\b",
     re.I,
 )
 _ACADEMIC_GENERAL_KEYWORDS = re.compile(
@@ -80,16 +81,25 @@ def _is_general_academic_query(text: str) -> bool:
 
 
 def _search_rag_documents(terms: list, limit: int = 2) -> list[dict]:
-    """Search non-archived indexed RAG documents (UploadedDocument) when KB records miss."""
+    """Search active, approved, non-expired indexed RAG documents when KB records miss."""
+    from django.db.models import Q
+    from django.utils import timezone
     from apps.knowledge_base.models import UploadedDocument
 
     keywords = [t for t, _ in terms if len(t) >= 3][:6]
     if not keywords:
         return []
-    docs = UploadedDocument.objects.filter(
-        status=UploadedDocument.DocStatus.PROCESSED,
-        is_archived=False,
-    ).order_by("-updated_at")[:25]
+    today = timezone.localdate()
+    docs = (
+        UploadedDocument.objects.filter(
+            status=UploadedDocument.DocStatus.PROCESSED,
+            approval_status=UploadedDocument.ApprovalStatus.APPROVED,
+            is_archived=False,
+        )
+        .filter(Q(valid_until__isnull=True) | Q(valid_until__gte=today))
+        .filter(Q(effective_from__isnull=True) | Q(effective_from__lte=today))
+        .order_by("-updated_at")[:25]
+    )
     scored = []
     for doc in docs:
         hay = f"{doc.title}\n{doc.extracted_text}".lower()
@@ -164,6 +174,24 @@ def _builtin_tutor_fallback(text: str) -> str:
             "console.log(sumNumbers([2, 4, 6])); // 12\n"
             "```"
         )
+    if re.search(r"\b(c\+\+|cpp)\b", low) or re.search(r"\bc\s+(language|program|code|pointer|struct)\b", low):
+        return (
+            "Here is a clean C / C++ example demonstrating functions and pointers:\n\n"
+            "```c\n"
+            "#include <stdio.h>\n\n"
+            "void increment(int *value) {\n"
+            "    *value = *value + 1;\n"
+            "}\n\n"
+            "int main(void) {\n"
+            "    int score = 10;\n"
+            "    increment(&score);\n"
+            "    printf(\"Updated score: %d\\n\", score);\n"
+            "    return 0;\n"
+            "}\n"
+            "```\n\n"
+            "- `&score` passes the memory address; `*value` modifies the original variable in place.\n"
+            "- Share any compiler error or code snippet if you want me to debug or extend it."
+        )
     if "vb" in low or "visual basic" in low:
         return (
             "VB.NET Console fundamental example:\n\n"
@@ -180,8 +208,58 @@ def _builtin_tutor_fallback(text: str) -> str:
     return (
         "Here is a structured guide for your question:\n"
         "1. Break the problem into Inputs, Processing rules, and Expected Output.\n"
-        "2. Check official Kampala University notes or ask a specific question about Python, JavaScript, Java, VB.NET, SQL/Databases, or KU programmes, fees, and campuses."
+        "2. Check official Kampala University notes or ask a specific question about Python, C/C++, JavaScript, Java, PHP, VB.NET, SQL/Databases, Networks, OS, or KU programmes, fees, and campuses."
     )
+
+
+def _student_cohort_context(session) -> str:
+    """Build cohort context string from the logged-in student's profile when available."""
+    user = getattr(session, "user", None)
+    if not user or not getattr(user, "is_authenticated", False):
+        return ""
+    prof = getattr(user, "student_profile", None)
+    if not prof:
+        return ""
+    parts = []
+    if prof.institution_type:
+        parts.append(f"Institution Level: {prof.institution_type}")
+    if prof.university:
+        parts.append(f"University: {prof.university}")
+    if prof.campus:
+        parts.append(f"Campus: {prof.campus}")
+    if prof.faculty:
+        parts.append(f"Faculty: {prof.faculty}")
+    if prof.department:
+        parts.append(f"Department: {prof.department}")
+    if prof.programme:
+        parts.append(f"Programme: {prof.programme}")
+    if prof.year_of_study:
+        parts.append(f"Year of Study: Year {prof.year_of_study}")
+    if not parts:
+        return ""
+    return "Logged-in Student Context (" + "; ".join(parts) + "). Tailor campus/faculty guidance accordingly when relevant."
+
+
+def _builtin_ku_institutional_reply(text: str) -> str | None:
+    low = (text or "").lower()
+    if any(k in low for k in ("exam mark", "missing mark", "final exam", "exam result", "check mark", "results portal", "exam portal", "retake")):
+        return (
+            "To check your released examination marks and academic results:\n"
+            f"1. Sign in to the official Kampala University Student & Exam Portal: {settings.STUDENT_PORTAL_URL}\n"
+            "2. Open your Results / Academic Transcript section to view published course-unit marks.\n"
+            "3. If a mark is missing or you need to register for a retake, contact your Faculty Coordinator or the Office of the Academic Registrar with your registration number and exam permit.\n"
+            f"4. For additional university notices, visit {settings.UNIVERSITY_WEBSITE_URL}."
+        )
+    if any(k in low for k in ("kampala university", "founded", "introduced", "director", "board member", "vice chancellor", "kateregga", "about ku", "history of ku")):
+        return (
+            "**About Kampala University (KU):**\n"
+            "- **Founded:** 1999 by Founding Vice Chancellor Owek. Amb. Al-Haj Prof. Badru D. Kateregga, and chartered by Uganda's National Council for Higher Education (NCHE).\n"
+            "- **Governance:** Led by the Board of Trustees/Directors, University Council, and University Senate.\n"
+            "- **Campuses:** Ggaba (Main Campus), Luwero, Jinja, Masaka, and Mutundwe (School of Nursing & Graduate School).\n"
+            f"- **Official Website (latest leadership, contacts & circulars):** {settings.UNIVERSITY_WEBSITE_URL}\n"
+            f"- **Student & Exam Portal:** {settings.STUDENT_PORTAL_URL}"
+        )
+    return None
 
 
 # ------------------------------------------------------------------ provider selection
@@ -352,6 +430,19 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
                 except ProviderError as exc:
                     _log_call(provider, session, ok=False, error_kind=exc.kind)
             return Reply(snippet, intent=ENQUIRY, band="medium", score=0.7, grounded=True, sources=refs, topic=rag_docs[0]["title"][:200], provider="fallback", language=lang, meta={"rag_doc": True})
+        ku_fact = _builtin_ku_institutional_reply(text)
+        if ku_fact:
+            return Reply(
+                ku_fact,
+                intent=ENQUIRY,
+                band="high",
+                score=0.85,
+                grounded=True,
+                topic="Kampala University Info",
+                provider="fallback",
+                language=lang,
+                meta={"retrieved": 0},
+            )
         if _is_general_academic_query(text):
             return _answer_cs_tutor(session, user_message, text, lang, cfg)
         return _fallback_reply(lang, cfg, meta={"retrieved": 0})
@@ -369,6 +460,9 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
     meta = {"followup": followup, "retrieved": len(hits)}
 
     if band == "very_low":
+        ku_fact = _builtin_ku_institutional_reply(text)
+        if ku_fact:
+            return Reply(ku_fact, intent=ENQUIRY, band="high", score=0.85, grounded=True, topic="Kampala University Info", provider="fallback", language=lang, meta=meta)
         if _is_general_academic_query(text):
             return _answer_cs_tutor(session, user_message, text, lang, cfg)
         return _fallback_reply(lang, cfg, score=top_score, meta=meta)
@@ -404,6 +498,9 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
         return Reply(cached["text"] + closing, provider="cache", meta={**meta, "cached_from": cached["provider"]}, **base)
 
     system_prompt = cfg.system_prompt or DEFAULT_SYSTEM_PROMPT
+    cohort_ctx = _student_cohort_context(session)
+    if cohort_ctx:
+        system_prompt = f"{system_prompt}\n\n{cohort_ctx}"
     context = {"system_prompt": system_prompt, "sources": context_sources, "language": lang,
                "temperature": cfg.temperature, "max_tokens": cfg.max_response_tokens}
     messages = [{"role": "user" if m.sender == ChatMessage.Sender.USER else "assistant",
@@ -448,8 +545,12 @@ def _answer_cs_tutor(session, user_message, text, lang, cfg) -> Reply:
             meta={"cs_tutor": True, "built_in_tutor": True},
         )
     history = _history(session, user_message, cfg.history_turns)
+    tutor_prompt = CS_TUTOR_SYSTEM_PROMPT
+    cohort_ctx = _student_cohort_context(session)
+    if cohort_ctx:
+        tutor_prompt = f"{tutor_prompt}\n\n{cohort_ctx}"
     context = {
-        "system_prompt": CS_TUTOR_SYSTEM_PROMPT,
+        "system_prompt": tutor_prompt,
         "sources": [],
         "language": lang,
         "temperature": 0.2,

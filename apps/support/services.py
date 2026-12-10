@@ -37,16 +37,39 @@ STATUS_MESSAGES = {
 # ------------------------------------------------------------------ visibility
 
 
+def ensure_default_departments() -> list[Department]:
+    """Seed core Kampala University support offices if none are configured yet."""
+    existing = list(Department.objects.filter(is_active=True))
+    if existing:
+        return existing
+    defaults = [
+        ("finance", "Finance & Bursar", "Tuition fees, bank accounts, financial clearance, and statements.", 1),
+        ("registry", "Academic Registry", "Missing marks, exam permits, transcripts, retakes, and registration.", 2),
+        ("ict", "ICT Directorate", "Student portal access, email resets, and technical support.", 3),
+        ("admissions", "Admissions Office", "Applications, admission letters, and programme transfers.", 4),
+        ("student-affairs", "Student Support Desk", "General campus inquiries, hostels, and welfare.", 5),
+    ]
+    for slug, name, desc, order in defaults:
+        Department.objects.get_or_create(
+            slug=slug,
+            defaults={"name": name, "description": desc, "sort_order": order, "is_active": True},
+        )
+    return list(Department.objects.filter(is_active=True))
+
+
 def is_staff(user) -> bool:
     return bool(user and user.is_authenticated and user.role in roles.STAFF_ROLES)
 
 
 def visible_tickets(user):
-    """Administrators see everything; other staff only their departments or tickets assigned to them; others their own."""
+    """Administrators and unassigned Escalation Desk staff see all tickets; department-scoped staff see their dept; students see their own."""
     qs = SupportTicket.objects.select_related("department", "assigned_to")
     if user.role in roles.ADMIN_ROLES:
         return qs
     if user.role in roles.STAFF_ROLES:
+        has_dept = user.department_memberships.exists()
+        if not has_dept:
+            return qs
         return qs.filter(Q(department__members__user=user) | Q(assigned_to=user)).distinct()
     return qs.filter(user=user)
 
@@ -85,9 +108,7 @@ def next_number() -> str:
 
 def create_ticket(*, user, data: dict, session=None) -> SupportTicket:
     """Create a ticket for a signed-in user or a guest. `session` must already be checked as the caller's own."""
-    departments = list(Department.objects.filter(is_active=True))
-    if not departments:
-        raise ValidationError({"department": ["Support is not set up yet. Please try again later."]})
+    departments = ensure_default_departments()
     by_slug = {d.slug: d for d in departments}
     subject, description = data["subject"].strip(), data["description"].strip()
 

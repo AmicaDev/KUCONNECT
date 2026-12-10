@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Award, CheckCircle2, Clock, Code2, Sparkles, XCircle } from "lucide-react";
+import { Award, CheckCircle2, Clock, Code2, MessageCircle, Share2, Sparkles, XCircle } from "lucide-react";
 import { api } from "../api";
+import ShareToMessengerModal from "../components/ShareToMessengerModal";
 
 const CAMPUSES = ["All", "Ggaba", "Luwero", "Jinja", "Masaka", "Mutundwe", "Kampala University"];
 
-export function QuizzesPage({ profile }) {
+export function QuizzesPage({ profile, initialQuiz = null, onClearInitialQuiz, onToast }) {
   const [campus, setCampus] = useState("All");
   const [institutionType, setInstitutionType] = useState("");
   const [dailyOnly, setDailyOnly] = useState(false);
@@ -23,6 +24,26 @@ export function QuizzesPage({ profile }) {
   const [answers, setAnswers] = useState({});
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [sharePayload, setSharePayload] = useState(null);
+  const [elaborations, setElaborations] = useState({});
+  const [followUpInputs, setFollowUpInputs] = useState({});
+  const [elaborateBusyId, setElaborateBusyId] = useState(null);
+  const [weakTopics, setWeakTopics] = useState([]);
+  const [remediateBusy, setRemediateBusy] = useState("");
+
+  useEffect(() => {
+    if (initialQuiz) {
+      quizStartRef.current = Date.now();
+      setTabSwitches(0);
+      setActiveQuiz(initialQuiz);
+      setResult(null);
+      setAnswers({});
+      setElaborations({});
+      setFollowUpInputs({});
+      setQuizNotice("Practice quiz generated from your AI explanation!");
+      onClearInitialQuiz?.();
+    }
+  }, [initialQuiz]);
 
   const loadCatalog = async (inst = institutionType) => {
     try {
@@ -51,14 +72,16 @@ export function QuizzesPage({ profile }) {
 
   const loadData = async (c = campus, onlyDaily = dailyOnly, inst = institutionType) => {
     try {
-      const [qList, attList, lb] = await Promise.all([
+      const [qList, attList, lb, weak] = await Promise.all([
         api.getQuizzes(c === "All" ? "all" : c, { daily: onlyDaily, institution_type: inst }),
         api.getMyQuizAttempts(),
         api.getQuizLeaderboard(),
+        api.getWeakTopics().catch(() => ({ weak_topics: [] })),
       ]);
       setQuizzes(Array.isArray(qList) ? qList : qList?.results || []);
       setAttempts(Array.isArray(attList) ? attList : attList?.results || []);
       setLeaderboard(Array.isArray(lb) ? lb : []);
+      setWeakTopics(Array.isArray(weak?.weak_topics) ? weak.weak_topics : []);
     } catch {
       // ignore
     }
@@ -222,6 +245,79 @@ export function QuizzesPage({ profile }) {
         </div>
       </div>
 
+      {!activeQuiz && weakTopics.length > 0 && (
+        <div
+          className="ku-card"
+          style={{
+            marginBottom: "18px",
+            border: "1px solid rgba(245, 158, 11, 0.35)",
+            background: "rgba(245, 158, 11, 0.06)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+            <strong style={{ fontSize: "14.5px" }}>Diagnostic Weak-Topic Remediation</strong>
+            <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+              Based on your lowest-scoring quiz attempts
+            </span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: "10px" }}>
+            {weakTopics.slice(0, 4).map((wt) => (
+              <div
+                key={`${wt.course_code}-${wt.topic_title}`}
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: "12px",
+                  background: "var(--bg-surface)",
+                  border: "1px solid var(--border-color)",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                }}
+              >
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                    <span style={{ fontSize: "11px", fontWeight: 800, color: "#d97706" }}>{wt.course_code}</span>
+                    <span style={{ fontSize: "11.5px", fontWeight: 800, color: wt.avg_percentage < 50 ? "#dc2626" : "#d97706" }}>
+                      Avg {wt.avg_percentage}%
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "13px", fontWeight: 700, marginTop: "3px" }}>{wt.topic_title}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={remediateBusy === wt.topic_title}
+                  onClick={async () => {
+                    setRemediateBusy(wt.topic_title);
+                    try {
+                      const res = await api.quizMeFromTopic({
+                        topic: `${wt.course_code}: ${wt.topic_title}`,
+                        content: wt.revision_prompt,
+                        num_questions: 5,
+                      });
+                      if (res?.quiz) {
+                        quizStartRef.current = Date.now();
+                        setTabSwitches(0);
+                        setActiveQuiz(res.quiz);
+                        setResult(null);
+                        setAnswers({});
+                        setQuizNotice(`Loaded targeted remediation drill for ${wt.course_code}!`);
+                      }
+                    } finally {
+                      setRemediateBusy("");
+                    }
+                  }}
+                  className="ku-nav-pill"
+                  style={{ padding: "5px 10px", fontSize: "12px", justifyContent: "center", border: "1px solid var(--border-color)" }}
+                >
+                  <Sparkles size={12} /> {remediateBusy === wt.topic_title ? "Generating..." : "Practice Remediation Drill"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {!activeQuiz && (
         <div
           className="ku-card"
@@ -335,12 +431,34 @@ export function QuizzesPage({ profile }) {
 
           {result ? (
             <div>
-              <div style={{ padding: "16px", borderRadius: "14px", background: "rgba(16, 185, 129, 0.12)", marginBottom: "20px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", padding: "16px", borderRadius: "14px", background: "rgba(16, 185, 129, 0.12)", marginBottom: "20px" }}>
                 <h3 style={{ margin: 0, fontSize: "18px", color: "#059669" }}>
                   {result.results_pending
                     ? `Submitted (${result.total} questions) — Results Pending Instructor Release`
                     : `Score: ${result.score} / ${result.total} (${result.percentage}%)`}
                 </h3>
+                {!result.results_pending && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSharePayload({
+                        message_type: "QUIZ_RESULT",
+                        body: `Quiz Scorecard: ${activeQuiz.title} — ${result.score}/${result.total} (${result.percentage}%)`,
+                        metadata: {
+                          title: activeQuiz.title,
+                          score: result.score,
+                          total: result.total,
+                          percentage: result.percentage,
+                          campus: activeQuiz.campus,
+                        },
+                      })
+                    }
+                    className="ku-btn-primary"
+                    style={{ padding: "7px 14px", fontSize: "12.5px", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  >
+                    <Share2 size={14} /> Share Score to Messenger
+                  </button>
+                )}
               </div>
 
               {result.ai_feedback && (
@@ -401,6 +519,61 @@ export function QuizzesPage({ profile }) {
                           }}
                         >
                           <strong>AI Explanation:</strong> {item.explanation}
+                        </div>
+                      )}
+
+                      <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                        <input
+                          type="text"
+                          value={followUpInputs[q.id] || ""}
+                          onChange={(e) => setFollowUpInputs((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                          placeholder="Ask a follow-up question about this answer (optional)..."
+                          className="msg-field-input"
+                          style={{ margin: 0, flex: 1, minWidth: "200px", padding: "6px 10px", fontSize: "12px" }}
+                        />
+                        <button
+                          type="button"
+                          disabled={elaborateBusyId === q.id}
+                          onClick={async () => {
+                            setElaborateBusyId(q.id);
+                            try {
+                              const res = await api.explainQuizQuestion({
+                                question_id: q.id,
+                                question_text: q.question_text,
+                                chosen_answer: item?.chosen_answer || "",
+                                correct_answer: item?.correct_answer || q.options[item?.correct_index ?? 0] || "",
+                                follow_up: followUpInputs[q.id] || "",
+                              });
+                              setElaborations((prev) => ({ ...prev, [q.id]: res?.explanation || "" }));
+                            } catch (err) {
+                              setElaborations((prev) => ({ ...prev, [q.id]: err.message || "Could not elaborate right now." }));
+                            } finally {
+                              setElaborateBusyId(null);
+                            }
+                          }}
+                          className="ku-nav-pill"
+                          style={{ padding: "6px 11px", fontSize: "12px", border: "1px solid var(--border-color)", display: "inline-flex", alignItems: "center", gap: "5px" }}
+                        >
+                          <MessageCircle size={13} />
+                          {elaborateBusyId === q.id ? "Explaining..." : "Ask AI to Elaborate"}
+                        </button>
+                      </div>
+
+                      {elaborations[q.id] && (
+                        <div
+                          style={{
+                            marginTop: "8px",
+                            padding: "10px 12px",
+                            borderRadius: "10px",
+                            background: "rgba(13, 148, 136, 0.08)",
+                            border: "1px solid rgba(13, 148, 136, 0.3)",
+                            fontSize: "12.5px",
+                            whiteSpace: "pre-wrap",
+                            lineHeight: 1.5,
+                          }}
+                        >
+                          <strong style={{ color: "#0d9488" }}>AI Step-by-Step Elaboration:</strong>
+                          <div style={{ marginTop: "4px" }}>{elaborations[q.id]}</div>
                         </div>
                       )}
                     </div>
@@ -549,6 +722,15 @@ export function QuizzesPage({ profile }) {
           </div>
         </>
       )}
+
+      <ShareToMessengerModal
+        open={Boolean(sharePayload)}
+        payload={sharePayload}
+        onClose={() => setSharePayload(null)}
+        onShared={(thread) => {
+          onToast?.(`Shared quiz scorecard to ${thread.title || thread.recipient?.full_name || "Messenger"}`);
+        }}
+      />
     </div>
   );
 }

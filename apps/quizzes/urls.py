@@ -9,6 +9,7 @@ from .views import (
     AdminQuizDetailView,
     AdminQuizListCreateView,
     DepartmentListView,
+    ExplainQuizQuestionView,
     GenerateDailyQuizView,
     KnowledgeQuestionBankReviewView,
     ModeratorProctoringView,
@@ -16,6 +17,7 @@ from .views import (
     QuizCatalogView,
     QuizDetailView,
     QuizListView,
+    QuizMeFromTopicView,
     QuizMyAttemptsView,
     QuizSubmitView,
     StaffCourseManageView,
@@ -23,6 +25,7 @@ from .views import (
     StaffCourseRosterView,
     StaffCourseStrugglesView,
     StaffQuizManageView,
+    WeakTopicRemediationView,
 )
 
 app_name = "quizzes"
@@ -31,6 +34,9 @@ urlpatterns = [
     path("", QuizListView.as_view(), name="list"),
     path("catalog/", QuizCatalogView.as_view(), name="catalog"),
     path("daily/generate/", GenerateDailyQuizView.as_view(), name="generate-daily"),
+    path("quiz-me/", QuizMeFromTopicView.as_view(), name="quiz-me"),
+    path("explain-question/", ExplainQuizQuestionView.as_view(), name="explain-question"),
+    path("weak-topics/", WeakTopicRemediationView.as_view(), name="weak-topics"),
     path("departments/", DepartmentListView.as_view(), name="departments-list"),
     path("admin/departments/", AdminDepartmentView.as_view(), name="admin-departments"),
     path("admin/departments/<int:pk>/", AdminDepartmentView.as_view(), name="admin-department-detail"),

@@ -451,13 +451,61 @@ class CommunityContributionViewSet(viewsets.ModelViewSet):
         return ok({"status": item.status}, "Contribution rejected")
 
 
+def _notify_students_knowledge_activated(title: str, summary: str = "") -> int:
+    """Broadcast a concise notification to active students when official knowledge is activated in AI."""
+    from apps.accounts.models import User
+    from apps.notifications.models import Notification
+
+    student_ids = list(
+        User.objects.filter(is_active=True, role=User.Role.STUDENT).values_list("id", flat=True)[:500]
+    )
+    if not student_ids:
+        return 0
+    msg = summary.strip() or f"Official Kampala University knowledge '{title}' is now active in KUCONNECT AI."
+    notifs = [
+        Notification(
+            recipient_id=uid,
+            title=f"AI Knowledge Updated: {title[:100]}",
+            message=msg[:400],
+            category="SYSTEM",
+        )
+        for uid in student_ids
+    ]
+    Notification.objects.bulk_create(notifs, ignore_conflicts=True)
+    return len(notifs)
+
+
+def _parse_iso_date(val):
+    from datetime import date as _date
+
+    if not val:
+        return None
+    if isinstance(val, _date):
+        return val
+    try:
+        return _date.fromisoformat(str(val).strip()[:10])
+    except ValueError:
+        return None
+
+
 def _serialize_rag_doc(doc):
+    from django.utils import timezone
+
+    today = timezone.localdate()
+    is_expired = bool(doc.valid_until and doc.valid_until < today)
     return {
         "id": doc.id,
         "public_id": str(doc.public_id),
         "title": doc.title,
         "status": doc.status,
+        "approval_status": doc.approval_status,
         "is_archived": doc.is_archived,
+        "is_expired": is_expired,
+        "effective_from": doc.effective_from.isoformat() if doc.effective_from else None,
+        "valid_until": doc.valid_until.isoformat() if doc.valid_until else None,
+        "version": doc.version,
+        "revision_history": (doc.revision_history or [])[-10:],
+        "department_scope": doc.department_scope or "",
         "institution_type": doc.institution_type,
         "course_id": doc.course_id,
         "course_code": doc.course.code if doc.course else "",
@@ -479,7 +527,18 @@ class RagDocumentManageView(APIView):
         return [MultiPartParser(), FormParser(), JSONParser()]
 
     def get(self, request):
+        from django.utils import timezone
         from .models import UploadedDocument
+
+        today = timezone.localdate()
+        # Auto-archive any documents whose valid_until date has passed
+        UploadedDocument.objects.filter(
+            valid_until__lt=today,
+            is_archived=False,
+        ).update(
+            is_archived=True,
+            approval_status=UploadedDocument.ApprovalStatus.ARCHIVED,
+        )
 
         qs = UploadedDocument.objects.select_related("course", "uploaded_by").all()
         archived = request.query_params.get("archived")
@@ -487,6 +546,9 @@ class RagDocumentManageView(APIView):
             qs = qs.filter(is_archived=False)
         elif archived in ("1", "true"):
             qs = qs.filter(is_archived=True)
+        approval = (request.query_params.get("approval_status") or "").strip().upper()
+        if approval in ("DRAFT", "PENDING_APPROVAL", "APPROVED", "ARCHIVED"):
+            qs = qs.filter(approval_status=approval)
         return ok([_serialize_rag_doc(d) for d in qs[:80]])
 
     def post(self, request):
@@ -497,6 +559,12 @@ class RagDocumentManageView(APIView):
         inst_type = (request.data.get("institution_type") or "UNIVERSITY").strip().upper()
         if inst_type not in ("UNIVERSITY", "SECONDARY"):
             inst_type = "UNIVERSITY"
+        approval_status = (request.data.get("approval_status") or "APPROVED").strip().upper()
+        if approval_status not in ("DRAFT", "PENDING_APPROVAL", "APPROVED"):
+            approval_status = "APPROVED"
+        effective_from = _parse_iso_date(request.data.get("effective_from"))
+        valid_until = _parse_iso_date(request.data.get("valid_until"))
+        department_scope = (request.data.get("department_scope") or "").strip()[:120]
         course_id = request.data.get("course_id") or None
         file_obj = request.FILES.get("file")
 
@@ -525,31 +593,88 @@ class RagDocumentManageView(APIView):
             file_size_bytes=file_obj.size if file_obj else len(raw_text.encode("utf-8")),
             content_type=getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain",
             status=UploadedDocument.DocStatus.PROCESSED,
+            approval_status=approval_status,
+            effective_from=effective_from,
+            valid_until=valid_until,
+            department_scope=department_scope,
             institution_type=inst_type,
             course_id=course_id,
             uploaded_by=request.user,
         )
-        return ok(_serialize_rag_doc(doc), "RAG document uploaded and indexed", status=201)
+        notified = 0
+        if approval_status == "APPROVED" and str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes"):
+            notified = _notify_students_knowledge_activated(doc.title, f"New official Kampala University update '{doc.title}' is now live in KUCONNECT AI.")
+        payload = _serialize_rag_doc(doc)
+        payload["notified_students"] = notified
+        return ok(payload, "RAG document uploaded and indexed", status=201)
 
     def patch(self, request, pk):
+        from django.utils import timezone
         from .models import UploadedDocument
 
         doc = generics.get_object_or_404(UploadedDocument, pk=pk)
+        content_changed = False
+        prev_snapshot = {
+            "version": doc.version,
+            "title": doc.title,
+            "extracted_text": doc.extracted_text,
+            "approval_status": doc.approval_status,
+            "valid_until": doc.valid_until.isoformat() if doc.valid_until else None,
+            "edited_by": request.user.username,
+            "edited_at": timezone.now().isoformat(),
+        }
+
         if "title" in request.data and str(request.data["title"]).strip():
-            doc.title = str(request.data["title"]).strip()[:200]
+            new_title = str(request.data["title"]).strip()[:200]
+            if new_title != doc.title:
+                doc.title = new_title
+                content_changed = True
         if "extracted_text" in request.data or "content" in request.data:
             txt = (request.data.get("extracted_text") or request.data.get("content") or "").strip()
-            doc.extracted_text = txt
-            doc.chunk_count = max(1, (len(txt) // 450) + 1) if txt else 0
-            doc.status = UploadedDocument.DocStatus.PROCESSED
+            if txt != doc.extracted_text:
+                doc.extracted_text = txt
+                doc.chunk_count = max(1, (len(txt) // 450) + 1) if txt else 0
+                doc.status = UploadedDocument.DocStatus.PROCESSED
+                content_changed = True
+        if "effective_from" in request.data:
+            doc.effective_from = _parse_iso_date(request.data.get("effective_from"))
+        if "valid_until" in request.data:
+            doc.valid_until = _parse_iso_date(request.data.get("valid_until"))
+        if "department_scope" in request.data:
+            doc.department_scope = (request.data.get("department_scope") or "").strip()[:120]
+        if "approval_status" in request.data:
+            st = str(request.data["approval_status"]).strip().upper()
+            if st in ("DRAFT", "PENDING_APPROVAL", "APPROVED", "ARCHIVED"):
+                doc.approval_status = st
+                if st == "APPROVED":
+                    doc.is_archived = False
         if "is_archived" in request.data:
             doc.is_archived = bool(request.data["is_archived"])
-        if request.data.get("action") == "reindex":
+
+        action_name = (request.data.get("action") or "").strip().lower()
+        if action_name == "reindex":
             doc.chunk_count = max(1, (len(doc.extracted_text or "") // 450) + 1)
             doc.status = UploadedDocument.DocStatus.PROCESSED
             doc.is_archived = False
+        elif action_name == "approve":
+            doc.approval_status = UploadedDocument.ApprovalStatus.APPROVED
+            doc.is_archived = False
+        elif action_name == "submit_draft":
+            doc.approval_status = UploadedDocument.ApprovalStatus.PENDING_APPROVAL
+
+        if content_changed:
+            hist = list(doc.revision_history or [])
+            hist.append(prev_snapshot)
+            doc.revision_history = hist[-15:]
+            doc.version = (doc.version or 1) + 1
+
         doc.save()
-        return ok(_serialize_rag_doc(doc), "RAG document updated")
+        notified = 0
+        if action_name == "approve" and str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes"):
+            notified = _notify_students_knowledge_activated(doc.title, f"Official Kampala University policy '{doc.title}' has been verified and activated in KUCONNECT AI.")
+        payload = _serialize_rag_doc(doc)
+        payload["notified_students"] = notified
+        return ok(payload, "RAG document updated")
 
     def delete(self, request, pk):
         from .models import UploadedDocument
@@ -618,6 +743,302 @@ class RagGenerateQuizBankView(APIView):
             },
             "AI question bank generated and queued for Knowledge review",
             status=201,
+        )
+
+
+class RagDocumentRollbackView(APIView):
+    """One-click rollback of an UploadedDocument to a prior version in revision_history."""
+
+    permission_classes = [IsKnowledgeManager]
+
+    def post(self, request, pk):
+        from django.utils import timezone
+        from .models import UploadedDocument
+
+        doc = generics.get_object_or_404(UploadedDocument, pk=pk)
+        target_ver = request.data.get("version")
+        hist = list(doc.revision_history or [])
+        if not hist:
+            return Response({"success": False, "message": "No previous revisions available to roll back to."}, status=400)
+
+        target = None
+        if target_ver is not None:
+            target = next((h for h in hist if str(h.get("version")) == str(target_ver)), None)
+        else:
+            target = hist[-1]
+        if not target:
+            return Response({"success": False, "message": f"Revision v{target_ver} not found."}, status=404)
+
+        current_snap = {
+            "version": doc.version,
+            "title": doc.title,
+            "extracted_text": doc.extracted_text,
+            "approval_status": doc.approval_status,
+            "valid_until": doc.valid_until.isoformat() if doc.valid_until else None,
+            "edited_by": request.user.username,
+            "edited_at": timezone.now().isoformat(),
+        }
+        hist.append(current_snap)
+        doc.title = (target.get("title") or doc.title)[:200]
+        doc.extracted_text = target.get("extracted_text") or ""
+        doc.chunk_count = max(1, (len(doc.extracted_text) // 450) + 1) if doc.extracted_text else 0
+        doc.revision_history = hist[-15:]
+        doc.version = (doc.version or 1) + 1
+        doc.save()
+        return ok(_serialize_rag_doc(doc), f"Rolled back to v{target.get('version')} (now v{doc.version})")
+
+
+class UnansweredClusterView(APIView):
+    """Cluster open unanswered/low-confidence queries and promote any cluster into a live FAQ in one click."""
+
+    permission_classes = [IsKnowledgeManager]
+
+    def get(self, request):
+        from .models import KnowledgeGap
+
+        gaps = KnowledgeGap.objects.exclude(status=KnowledgeGap.GapStatus.RESOLVED).order_by("-occurrences", "-last_asked")[:50]
+        clusters = [
+            {
+                "id": g.id,
+                "public_id": str(g.public_id),
+                "question": g.question,
+                "normalized": g.normalized,
+                "occurrences": g.occurrences,
+                "avg_confidence": round(g.avg_confidence or 0.0, 2),
+                "category_hint": g.category_hint or "General",
+                "status": g.status,
+                "last_asked": g.last_asked,
+            }
+            for g in gaps
+        ]
+        return ok({"clusters": clusters, "total_open": len(clusters)})
+
+    def post(self, request):
+        """One-click FAQ promotion from an unanswered cluster."""
+        from datetime import timedelta
+        from django.utils import timezone
+        from .models import Category, FAQ, KnowledgeGap, Status
+
+        gap_id = request.data.get("gap_id")
+        question = (request.data.get("question") or "").strip()[:500]
+        answer = (request.data.get("answer") or "").strip()
+        category_slug = (request.data.get("category_slug") or "general").strip()
+
+        gap = None
+        if gap_id:
+            gap = generics.get_object_or_404(KnowledgeGap, pk=gap_id)
+            if not question:
+                question = gap.question
+        if not question or not answer:
+            return Response({"success": False, "message": "Both question and answer are required."}, status=400)
+
+        cat, _ = Category.objects.get_or_create(slug=category_slug or "general", defaults={"name": "General Inquiries"})
+        today = timezone.localdate()
+        faq, created = FAQ.objects.update_or_create(
+            language="en",
+            question_normalized=question.lower().strip(),
+            defaults={
+                "question": question,
+                "answer": answer,
+                "category": cat,
+                "status": Status.PUBLISHED,
+                "verified_by": request.user,
+                "verified_date": today,
+                "effective_date": today,
+                "review_date": today + timedelta(days=180),
+                "published_at": timezone.now(),
+                "created_by": request.user,
+                "updated_by": request.user,
+            },
+        )
+        if gap:
+            gap.status = KnowledgeGap.GapStatus.RESOLVED
+            gap.resolved_faq = faq
+            gap.reviewed_by = request.user
+            gap.save(update_fields=["status", "resolved_faq", "reviewed_by", "updated_at"])
+
+        notified = 0
+        if str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes"):
+            notified = _notify_students_knowledge_activated(faq.question[:120], f"New verified FAQ added to KUCONNECT AI: {faq.question[:180]}")
+
+        return ok(
+            {
+                "faq_id": str(faq.public_id),
+                "question": faq.question,
+                "created": created,
+                "gap_resolved": bool(gap),
+                "notified_students": notified,
+            },
+            "Promoted unanswered query to live Knowledge Base FAQ",
+            status=201,
+        )
+
+
+class BotAnswerSandboxView(APIView):
+    """Test how KUCONNECT AI will answer a sample question against a draft or published document before publishing."""
+
+    permission_classes = [IsKnowledgeManager]
+
+    def post(self, request):
+        import re
+        from apps.chatbot.models import AISettings
+        from apps.chatbot.orchestrator import get_provider
+        from apps.chatbot.providers import FallbackProvider, ProviderError
+        from .models import UploadedDocument
+
+        question = (request.data.get("question") or "").strip()[:500]
+        doc_id = request.data.get("document_id")
+        draft_text = (request.data.get("draft_text") or "").strip()
+        if not question:
+            return Response({"success": False, "message": "Enter a sample student question to test."}, status=400)
+
+        doc_title = "Draft Sandbox Document"
+        source_text = draft_text
+        if doc_id:
+            doc = generics.get_object_or_404(UploadedDocument, pk=doc_id)
+            doc_title = doc.title
+            source_text = doc.extracted_text or draft_text
+
+        if not source_text:
+            return Response({"success": False, "message": "Select a document or paste draft policy text to test."}, status=400)
+
+        q_terms = [w.lower() for w in re.findall(r"[a-zA-Z0-9]{3,}", question)]
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", source_text) if s.strip()]
+        scored = []
+        for s in sentences:
+            low = s.lower()
+            hits = sum(1 for t in q_terms if t in low)
+            scored.append((hits, s))
+        scored.sort(key=lambda row: row[0], reverse=True)
+        top_hits = [s for h, s in scored[:3] if h > 0]
+        matched_excerpt = " ".join(top_hits) if top_hits else " ".join(sentences[:2])
+        confidence = round(min(1.0, (scored[0][0] / max(1, len(q_terms)))) if scored else 0.0, 2)
+
+        preview_answer = ""
+        provider_used = "sandbox-grounding"
+        cfg = AISettings.load()
+        provider = get_provider(cfg)
+        if not isinstance(provider, FallbackProvider):
+            try:
+                resp = provider.generate_response(
+                    [{"role": "user", "content": f"Policy Document ({doc_title}):\n{source_text[:3000]}\n\nStudent Question: {question}"}],
+                    {
+                        "system_prompt": "You are testing a draft Kampala University policy document in sandbox mode. Answer strictly from the provided policy text and cite key facts.",
+                        "sources": [],
+                        "language": "en",
+                        "temperature": 0.1,
+                        "max_tokens": 400,
+                    },
+                )
+                preview_answer = resp.text
+                provider_used = provider.name
+            except ProviderError:
+                pass
+
+        if not preview_answer:
+            if top_hits:
+                preview_answer = f"Based on **{doc_title}**:\n\n{matched_excerpt}"
+            else:
+                preview_answer = f"No direct term overlap found in **{doc_title}**. Consider adding clearer keywords or FAQ phrasing for: \"{question}\"."
+
+        return ok(
+            {
+                "document_title": doc_title,
+                "question": question,
+                "preview_answer": preview_answer,
+                "matched_excerpt": matched_excerpt[:600],
+                "match_confidence": confidence,
+                "provider": provider_used,
+            }
+        )
+
+
+class KnowledgeAnalyticsView(APIView):
+    """Engagement & Tier-1 query deflection analytics for Knowledge Admins and Super Admins."""
+
+    permission_classes = [IsKnowledgeManager]
+
+    def get(self, request):
+        from datetime import timedelta
+        from django.db.models import Avg, Count
+        from django.db.models.functions import ExtractHour
+        from django.utils import timezone
+        from apps.conversations.models import ChatMessage
+        from apps.quizzes.models import QuizAttempt
+        from apps.support.models import SupportTicket
+        from .models import UploadedDocument
+
+        ai_msgs = ChatMessage.objects.filter(sender=ChatMessage.Sender.ASSISTANT)
+        total_queries = ai_msgs.count()
+        deflected = ai_msgs.filter(escalation_offered=False).count()
+        deflection_rate = round((deflected / total_queries) * 100, 1) if total_queries else 100.0
+
+        peak_hours = [
+            {"hour": f"{int(row['hour']):02d}:00", "queries": row["count"]}
+            for row in (
+                ai_msgs.annotate(hour=ExtractHour("created_at"))
+                .values("hour")
+                .annotate(count=Count("id"))
+                .order_by("-count")[:6]
+            )
+            if row["hour"] is not None
+        ]
+
+        campus_rows = [
+            {"campus": row["session__user__student_profile__campus"] or "Unspecified", "queries": row["count"]}
+            for row in (
+                ai_msgs.values("session__user__student_profile__campus")
+                .annotate(count=Count("id"))
+                .order_by("-count")[:8]
+            )
+        ]
+
+        top_quizzes = [
+            {
+                "quiz_id": row["quiz__id"],
+                "title": row["quiz__title"],
+                "course_code": row["quiz__course_code"],
+                "attempts": row["attempts"],
+                "avg_score": round(row["avg_score"] or 0.0, 1),
+            }
+            for row in (
+                QuizAttempt.objects.values("quiz__id", "quiz__title", "quiz__course_code")
+                .annotate(attempts=Count("id"), avg_score=Avg("score"))
+                .order_by("-attempts")[:8]
+            )
+        ]
+
+        resolved_tickets = SupportTicket.objects.filter(status__in=["RESOLVED", "CLOSED"])
+        durations = [
+            (t.updated_at - t.created_at).total_seconds() / 3600.0
+            for t in resolved_tickets[:100]
+            if t.updated_at and t.created_at and t.updated_at >= t.created_at
+        ]
+        avg_resolution_hours = round(sum(durations) / len(durations), 2) if durations else 0.0
+
+        today = timezone.localdate()
+        soon = today + timedelta(days=14)
+        expiring_docs = [
+            {
+                "id": d.id,
+                "title": d.title,
+                "valid_until": d.valid_until.isoformat(),
+                "is_expired": d.valid_until < today,
+            }
+            for d in UploadedDocument.objects.filter(valid_until__isnull=False, valid_until__lte=soon).order_by("valid_until")[:15]
+        ]
+
+        return ok(
+            {
+                "total_ai_queries": total_queries,
+                "deflected_queries": deflected,
+                "deflection_rate_pct": deflection_rate,
+                "peak_hours": peak_hours,
+                "campus_breakdown": campus_rows,
+                "top_quizzes": top_quizzes,
+                "avg_ticket_resolution_hours": avg_resolution_hours,
+                "expiring_docs": expiring_docs,
+            }
         )
 
 

@@ -8,6 +8,7 @@ const STARTER_PROMPTS = [
   "How do I apply for admission and what programmes exist?",
   "Where are Kampala University campuses located?",
   "Explain Python loops and SQL SELECT with simple examples",
+  "Explain loops and functions in javascript",
 ];
 
 export function AskAiPopup({ open, prefs, profile, onClose, onOpenFullChatbot }) {

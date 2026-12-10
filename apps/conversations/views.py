@@ -3,6 +3,7 @@ from django.utils import timezone
 from rest_framework import generics, mixins, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from rest_framework.permissions import IsAuthenticated
@@ -178,4 +179,152 @@ class AdminSessionDetailView(generics.RetrieveAPIView):
             "session": SessionSerializer(session).data,
             "messages": MessageSerializer(messages, many=True).data,
         })
+
+
+_KU_GRADE_SCALE = [
+    ("A", 80, 100, 5.0),
+    ("B+", 75, 79, 4.5),
+    ("B", 70, 74, 4.0),
+    ("C+", 65, 69, 3.5),
+    ("C", 60, 64, 3.0),
+    ("D+", 55, 59, 2.5),
+    ("D", 50, 54, 2.0),
+    ("F", 0, 49, 0.0),
+]
+
+_GRADE_LETTER_TO_GP = {letter: gp for letter, _, _, gp in _KU_GRADE_SCALE}
+
+
+def _resolve_grade_point(course_item: dict) -> tuple[str, float]:
+    """Convert either a letter grade ('A', 'B+') or numeric mark (0-100) into (letter, grade_point)."""
+    raw_grade = str(course_item.get("grade") or "").strip().upper()
+    if raw_grade in _GRADE_LETTER_TO_GP:
+        return raw_grade, _GRADE_LETTER_TO_GP[raw_grade]
+    raw_mark = course_item.get("mark")
+    if raw_mark is not None and str(raw_mark).strip() != "":
+        try:
+            mark = float(raw_mark)
+            for letter, low, high, gp in _KU_GRADE_SCALE:
+                if low <= mark <= high:
+                    return letter, gp
+            return ("A", 5.0) if mark > 100 else ("F", 0.0)
+        except (TypeError, ValueError):
+            pass
+    return "C", 3.0
+
+
+def _classify_cgpa(cgpa: float) -> str:
+    if cgpa >= 4.40:
+        return "First Class Honours"
+    if cgpa >= 3.60:
+        return "Second Class Honours (Upper Division)"
+    if cgpa >= 2.80:
+        return "Second Class Honours (Lower Division)"
+    if cgpa >= 2.00:
+        return "Pass"
+    return "Academic Probation / Below Pass"
+
+
+class CGPASimulatorView(APIView):
+    """Interactive Kampala University CGPA & Retake Impact Simulator."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from apps.knowledge_base.models import UploadedDocument
+
+        try:
+            current_cgpa = max(0.0, min(5.0, float(request.data.get("current_cgpa") or 0.0)))
+            completed_cu = max(0.0, float(request.data.get("completed_credit_units") or 0.0))
+        except (TypeError, ValueError):
+            return Response({"success": False, "message": "Provide valid numeric current_cgpa and completed_credit_units."}, status=400)
+
+        courses = request.data.get("courses") or []
+        if not isinstance(courses, list) or len(courses) == 0:
+            return Response({"success": False, "message": "Add at least one semester course unit to simulate."}, status=400)
+
+        base_weighted = current_cgpa * completed_cu
+        sem_weighted = 0.0
+        sem_cu = 0.0
+        new_cu_added = 0.0
+        retake_gp_delta = 0.0
+        breakdown = []
+
+        for idx, c in enumerate(courses[:15], start=1):
+            name = str(c.get("name") or f"Course Unit {idx}").strip()[:100]
+            try:
+                cu = max(1.0, min(10.0, float(c.get("credit_units") or 3.0)))
+            except (TypeError, ValueError):
+                cu = 3.0
+            letter, gp = _resolve_grade_point(c)
+            is_retake = bool(c.get("is_retake"))
+            try:
+                prev_gp = max(0.0, min(5.0, float(c.get("previous_gp") or 0.0)))
+            except (TypeError, ValueError):
+                prev_gp = 0.0
+
+            sem_weighted += gp * cu
+            sem_cu += cu
+            if is_retake:
+                # Retake replaces prior grade point for the same CU (does not double-count CU)
+                retake_gp_delta += (gp - prev_gp) * cu
+            else:
+                new_cu_added += cu
+
+            breakdown.append(
+                {
+                    "name": name,
+                    "credit_units": cu,
+                    "letter": letter,
+                    "grade_point": gp,
+                    "is_retake": is_retake,
+                    "previous_gp": prev_gp if is_retake else None,
+                    "weighted_points": round(gp * cu, 2),
+                }
+            )
+
+        semester_gpa = round(sem_weighted / sem_cu, 2) if sem_cu > 0 else 0.0
+        total_cu_after = completed_cu + new_cu_added
+        new_courses_weighted = sum(item["weighted_points"] for item in breakdown if not item["is_retake"])
+        projected_weighted = base_weighted + new_courses_weighted + retake_gp_delta
+        projected_cgpa = round(max(0.0, min(5.0, projected_weighted / total_cu_after)), 2) if total_cu_after > 0 else semester_gpa
+        cgpa_delta = round(projected_cgpa - current_cgpa, 2) if completed_cu > 0 else projected_cgpa
+
+        scale_doc = (
+            UploadedDocument.objects.filter(
+                is_archived=False,
+                approval_status=UploadedDocument.ApprovalStatus.APPROVED,
+                title__icontains="grading",
+            )
+            .order_by("-updated_at")
+            .first()
+        )
+        scale_source = f"Uploaded Official Policy: {scale_doc.title}" if scale_doc else "Kampala University Official 5.0 Grading Scale"
+
+        classification = _classify_cgpa(projected_cgpa)
+        if cgpa_delta > 0:
+            advice = f"Great progress! Your projected CGPA rises by +{cgpa_delta:.2f} to {projected_cgpa:.2f} ({classification})."
+        elif cgpa_delta < 0:
+            advice = f"Caution: this scenario lowers your CGPA by {cgpa_delta:.2f} to {projected_cgpa:.2f} ({classification}). Focus on lifting lower-credit or retake units to B (4.0) or higher."
+        else:
+            advice = f"Your projected CGPA holds steady at {projected_cgpa:.2f} ({classification})."
+
+        return ok(
+            {
+                "current_cgpa": round(current_cgpa, 2),
+                "completed_credit_units": completed_cu,
+                "semester_gpa": semester_gpa,
+                "projected_cgpa": projected_cgpa,
+                "cgpa_delta": cgpa_delta,
+                "total_credit_units_after": total_cu_after,
+                "classification": classification,
+                "advice": advice,
+                "grading_scale_source": scale_source,
+                "grading_scale": [
+                    {"letter": ltr, "range": f"{lo}-{hi}", "gp": gp}
+                    for ltr, lo, hi, gp in _KU_GRADE_SCALE
+                ],
+                "courses": breakdown,
+            }
+        )
 

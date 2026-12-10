@@ -4,7 +4,9 @@ import {
   BookOpen,
   Bot,
   FileText,
+  Flag,
   GraduationCap,
+  Headphones,
   LogOut,
   Megaphone,
   MessageSquare,
@@ -24,6 +26,9 @@ export function StaffWorkspace({ profile, onNavigate, onLogoutConfirmed }) {
   const [notes, setNotes] = useState([]);
   const [struggles, setStruggles] = useState([]);
   const [quizzes, setQuizzes] = useState([]);
+  const [tickets, setTickets] = useState([]);
+  const [activeTicket, setActiveTicket] = useState(null);
+  const [ticketReply, setTicketReply] = useState("");
   const [toast, setToast] = useState("");
   const [logoutConfirm, setLogoutConfirm] = useState(false);
 
@@ -81,11 +86,18 @@ export function StaffWorkspace({ profile, onNavigate, onLogoutConfirmed }) {
     api.staffGetCourseStruggles(selectedCourseId).then((s) => setStruggles(s?.anonymized_topics || [])).catch(() => setStruggles([]));
   }, [selectedCourseId]);
 
+  useEffect(() => {
+    if (tab === "tickets") {
+      api.getSupportTickets().then(setTickets).catch(() => setTickets([]));
+    }
+  }, [tab]);
+
   const navTabs = [
     { id: "courses", label: "Assigned Courses & Notes", icon: <BookOpen size={15} /> },
     { id: "struggles", label: "Topic Struggles", icon: <BarChart2 size={15} /> },
     { id: "quizzes", label: "Quizzes & Grades", icon: <GraduationCap size={15} /> },
     { id: "channels", label: "Class Channels & Roster", icon: <Megaphone size={15} /> },
+    { id: "tickets", label: "Escalation Desk", icon: <Headphones size={15} /> },
   ];
 
   return (
@@ -399,6 +411,131 @@ export function StaffWorkspace({ profile, onNavigate, onLogoutConfirmed }) {
                 </button>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {tab === "tickets" && (
+        <div className="admin-two-col">
+          <div className="ku-borderless-card" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            <h2 style={{ margin: 0, fontSize: "16px" }}>Escalated Student Tickets ({tickets.length})</h2>
+            {tickets.length === 0 ? (
+              <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>No escalated support tickets right now.</p>
+            ) : (
+              tickets.map((t) => (
+                <button
+                  key={t.public_id}
+                  type="button"
+                  onClick={async () => {
+                    const detail = await api.getSupportTicketDetail(t.public_id).catch(() => null);
+                    if (detail) setActiveTicket(detail);
+                  }}
+                  className="ku-borderless-row"
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    border: activeTicket?.public_id === t.public_id ? "1px solid var(--brand-blue)" : undefined,
+                  }}
+                >
+                  <div>
+                    <strong style={{ fontSize: "13px" }}>{t.number}: {t.subject}</strong>
+                    <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                      {t.requester_name} · {t.department_name || t.department?.name || "Support"} · <strong>{t.status}</strong>
+                    </div>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="ku-borderless-card" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <h2 style={{ margin: 0, fontSize: "16px" }}>Ticket Workspace</h2>
+            {!activeTicket ? (
+              <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
+                Select an escalated ticket to inspect the student&apos;s AI chat transcript, reply directly, or flag recurring issues for FAQ creation.
+              </p>
+            ) : (
+              <>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                  <div>
+                    <strong>{activeTicket.number}: {activeTicket.subject}</strong>
+                    <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                      From {activeTicket.requester_name} ({activeTicket.requester_email}) · Status: <strong>{activeTicket.status}</strong>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const updated = await api.updateSupportTicket(activeTicket.public_id, { status: "RESOLVED" });
+                        setActiveTicket(updated);
+                        api.getSupportTickets().then(setTickets).catch(() => {});
+                        notify("Ticket marked Resolved");
+                      }}
+                      className="ku-btn-primary"
+                      style={{ padding: "5px 10px", fontSize: "11.5px" }}
+                    >
+                      Mark Resolved
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.flagTicketForFaq(activeTicket.public_id, activeTicket.subject);
+                        notify("Flagged for Knowledge Base FAQ creation");
+                      }}
+                      className="ku-nav-pill ku-settings-nav-clean"
+                      style={{ padding: "5px 10px", fontSize: "11.5px", color: "#d97706" }}
+                    >
+                      <Flag size={12} /> Flag for FAQ
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ padding: "10px", borderRadius: "10px", background: "var(--bg-surface-alt)", fontSize: "13px" }}>
+                  {activeTicket.description}
+                </div>
+
+                {activeTicket.conversation_excerpt && (
+                  <div style={{ padding: "10px", borderRadius: "10px", background: "rgba(13,148,136,0.08)", border: "1px solid rgba(13,148,136,0.28)", fontSize: "12px", whiteSpace: "pre-wrap" }}>
+                    <strong style={{ color: "#0d9488" }}>Attached AI Chat Transcript:</strong>
+                    <div style={{ marginTop: "4px" }}>{activeTicket.conversation_excerpt}</div>
+                  </div>
+                )}
+
+                <div style={{ maxHeight: "200px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "6px" }}>
+                  {(activeTicket.events || []).filter((ev) => ev.body).map((ev) => (
+                    <div key={ev.id} style={{ padding: "7px 10px", borderRadius: "9px", border: "1px solid var(--border-color)", fontSize: "12px" }}>
+                      <strong>{ev.actor_name || ev.kind}</strong>: {ev.body}
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <input
+                    type="text"
+                    value={ticketReply}
+                    onChange={(e) => setTicketReply(e.target.value)}
+                    placeholder="Reply directly to student..."
+                    className="msg-field-input"
+                    style={{ margin: 0, flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    disabled={!ticketReply.trim()}
+                    onClick={async () => {
+                      const updated = await api.commentSupportTicket(activeTicket.public_id, ticketReply.trim(), false);
+                      setActiveTicket(updated);
+                      setTicketReply("");
+                      notify("Reply sent to student");
+                    }}
+                    className="ku-btn-primary"
+                  >
+                    Send Reply
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

@@ -868,3 +868,191 @@ class ModeratorProctoringView(APIView):
         attempt.save(update_fields=["proctor_status", "proctor_notes", "reviewed_by"])
         audit.record("moderator.proctoring_reviewed", actor=request.user, obj=attempt, new={"proctor_status": next_status}, request=request)
         return ok(QuizAttemptSerializer(attempt).data, f"Attempt marked {next_status}")
+
+
+class QuizMeFromTopicView(APIView):
+    """Generate an instant 5-to-10 question practice quiz from an AI explanation without altering daily quizzes."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        import re
+
+        topic = (request.data.get("topic") or "AI Practice Topic").strip()[:140]
+        content = (request.data.get("content") or "").strip()[:4000]
+        try:
+            num_q = max(5, min(10, int(request.data.get("num_questions") or 5)))
+        except (TypeError, ValueError):
+            num_q = 5
+
+        if not content and not topic:
+            return Response({"success": False, "message": "Provide topic or explanation content."}, status=400)
+
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?\n])\s+", content or topic) if len(s.strip()) >= 18]
+        if not sentences:
+            sentences = [topic]
+
+        prof = getattr(request.user, "student_profile", None)
+        campus = (prof.campus if prof and prof.campus else "Kampala University")[:60]
+        dept = (prof.department if prof and prof.department else "Computer Science and Information Technology")[:120]
+
+        with transaction.atomic():
+            quiz = Quiz.objects.create(
+                title=f"Quiz Me: {topic[:130]}",
+                course_code="AI-QUIZ",
+                department=dept,
+                campus=campus,
+                difficulty="INTERMEDIATE",
+                description=f"Instant {num_q}-question practice assessment generated from your AI chat explanation.",
+                time_limit_minutes=max(5, num_q * 2),
+                is_ai_generated=True,
+                created_by=request.user,
+                review_status="APPROVED",
+                is_active=True,
+            )
+            for idx in range(num_q):
+                fact = sentences[idx % len(sentences)][:200]
+                QuizQuestion.objects.create(
+                    quiz=quiz,
+                    order=idx + 1,
+                    question_text=f"Based on '{topic[:80]}' (Concept {idx + 1}), which statement accurately reflects the explanation?",
+                    options=[
+                        fact[:130],
+                        "It contradicts the core principle explained in the study notes",
+                        "It applies only when bypassing standard academic or technical rules",
+                        "None of the concepts discussed in the explanation apply here",
+                    ],
+                    correct_index=0,
+                    explanation=f"From your AI study explanation: {fact}",
+                )
+
+        quiz = Quiz.objects.prefetch_related("questions").get(pk=quiz.pk)
+        return ok({"quiz": QuizDetailSerializer(quiz).data}, f"Generated {num_q}-question practice quiz", status=201)
+
+
+class ExplainQuizQuestionView(APIView):
+    """Step-by-step AI elaboration for a specific quiz question, with optional student follow-up."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from apps.chatbot.models import AISettings
+        from apps.chatbot.orchestrator import get_provider
+        from apps.chatbot.providers import FallbackProvider, ProviderError
+
+        qid = request.data.get("question_id")
+        follow_up = (request.data.get("follow_up") or "").strip()[:500]
+        chosen_idx = request.data.get("chosen_index")
+        if qid:
+            q = generics.get_object_or_404(QuizQuestion.objects.select_related("quiz"), pk=qid)
+            q_text = q.question_text
+            options = q.options or []
+            correct_ans = options[q.correct_index] if 0 <= q.correct_index < len(options) else ""
+            chosen_ans = (
+                options[int(chosen_idx)]
+                if chosen_idx is not None and str(chosen_idx).isdigit() and 0 <= int(chosen_idx) < len(options)
+                else (request.data.get("chosen_answer") or "").strip()
+            )
+            base_explanation = q.explanation or ""
+            resp_qid = q.id
+        else:
+            q_text = (request.data.get("question_text") or "").strip()
+            if not q_text:
+                return Response({"success": False, "message": "Provide question_id or question_text."}, status=400)
+            options = request.data.get("options") or []
+            correct_ans = (request.data.get("correct_answer") or "").strip()
+            chosen_ans = (request.data.get("chosen_answer") or "").strip()
+            base_explanation = (request.data.get("explanation") or "").strip()
+            resp_qid = None
+
+        cfg = AISettings.load()
+        provider = get_provider(cfg)
+        if not isinstance(provider, FallbackProvider):
+            prompt = (
+                f"Quiz Question: {q_text}\n"
+                f"Options: {options}\n"
+                f"Correct Answer: {correct_ans}\n"
+                f"Student's Chosen Answer: {chosen_ans or 'Not specified'}\n"
+                f"Existing Explanation: {base_explanation or 'N/A'}\n"
+                f"Student Follow-up Request: {follow_up or 'Please elaborate step by step why the correct answer is right and why the other options are wrong.'}"
+            )
+            try:
+                resp = provider.generate_response(
+                    [{"role": "user", "content": prompt}],
+                    {
+                        "system_prompt": "You are KUCONNECT AI Tutor. Give a clear, encouraging, step-by-step breakdown of the quiz question and address the student's follow-up directly.",
+                        "sources": [],
+                        "language": "en",
+                        "temperature": 0.25,
+                        "max_tokens": 500,
+                    },
+                )
+                return ok({"question_id": resp_qid, "explanation": resp.text})
+            except ProviderError:
+                pass
+
+        # Deterministic step-by-step fallback
+        lines = [
+            f"**Step-by-Step Breakdown for:** {q_text}",
+            f"1. **Correct Answer:** {correct_ans}",
+        ]
+        if chosen_ans and chosen_ans != correct_ans:
+            lines.append(f"2. **Why '{chosen_ans}' is incorrect:** It does not satisfy the key rule tested in this question.")
+        if base_explanation:
+            lines.append(f"3. **Core Concept:** {base_explanation}")
+        if follow_up:
+            lines.append(f"4. **Addressing your follow-up ('{follow_up}'):** Focus on how '{correct_ans}' directly resolves the condition stated in the question, and test it with a small concrete example.")
+        return ok({"question_id": resp_qid, "explanation": "\n".join(lines)})
+
+
+class WeakTopicRemediationView(APIView):
+    """Identify lowest-scoring course units/topics from a student's quiz history and suggest targeted drills."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        attempts = (
+            QuizAttempt.objects.filter(user=request.user, total__gt=0)
+            .select_related("quiz")
+            .order_by("-completed_at")[:100]
+        )
+        buckets = {}
+        for att in attempts:
+            code = att.quiz.course_code or "GENERAL"
+            key = (code, att.quiz.title)
+            pct = (att.score / att.total) * 100.0
+            entry = buckets.setdefault(
+                key,
+                {
+                    "course_code": code,
+                    "department": att.quiz.department or "",
+                    "topic_title": att.quiz.title,
+                    "quiz_id": att.quiz_id,
+                    "attempts": 0,
+                    "pct_sum": 0.0,
+                    "best_pct": 0.0,
+                },
+            )
+            entry["attempts"] += 1
+            entry["pct_sum"] += pct
+            entry["best_pct"] = max(entry["best_pct"], pct)
+
+        ranked = []
+        for entry in buckets.values():
+            avg_pct = round(entry["pct_sum"] / entry["attempts"], 1)
+            ranked.append(
+                {
+                    "course_code": entry["course_code"],
+                    "department": entry["department"],
+                    "topic_title": entry["topic_title"],
+                    "quiz_id": entry["quiz_id"],
+                    "attempts": entry["attempts"],
+                    "avg_percentage": avg_pct,
+                    "best_percentage": round(entry["best_pct"], 1),
+                    "needs_remediation": avg_pct < 70.0,
+                    "revision_prompt": f"Explain the core concepts and common exam mistakes in {entry['course_code']} ({entry['topic_title']}) with clear examples.",
+                }
+            )
+        ranked.sort(key=lambda r: r["avg_percentage"])
+        weak = [r for r in ranked if r["needs_remediation"]][:5] or ranked[:3]
+        return ok({"weak_topics": weak, "total_topics_analyzed": len(ranked)})

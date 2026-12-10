@@ -65,7 +65,7 @@ export function AppSideNav({
             }}
           >
             <img src="/images/ku-app-icon-192.png" alt="Kampala University" style={{ width: "34px", height: "34px", borderRadius: "8px", objectFit: "cover" }} />
-            <span>KUCONNECT AI</span>
+            <span>KU CONNECT AI</span>
           </button>
 
           <button

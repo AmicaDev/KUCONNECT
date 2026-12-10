@@ -39,7 +39,10 @@ class DepartmentListView(generics.ListAPIView):
     permission_classes = [AllowAny]
     serializer_class = DepartmentSerializer
     pagination_class = None
-    queryset = Department.objects.filter(is_active=True)
+
+    def get_queryset(self):
+        services.ensure_default_departments()
+        return Department.objects.filter(is_active=True)
 
 
 class TicketViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -129,3 +132,38 @@ class TicketViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.G
         services.add_comment(ticket, request.user, serializer.validated_data["body"],
                              serializer.validated_data["internal"])
         return ok(TicketDetailSerializer(_fresh(ticket), context=self.get_serializer_context()).data, "Reply added", status=201)
+
+    @action(detail=True, methods=["post"], url_path="flag-for-faq")
+    def flag_for_faq(self, request, public_id=None):
+        """Escalation Desk Officers flag a recurring student ticket for Knowledge Base FAQ creation."""
+        from rest_framework.exceptions import PermissionDenied
+        from apps.knowledge_base.models import KnowledgeGap
+        from apps.knowledge_base.text import normalize_text
+
+        if not services.is_staff(request.user):
+            raise PermissionDenied("Only support staff can flag tickets for FAQ creation.")
+        ticket = self.get_object()
+        question = (request.data.get("question") or ticket.subject or "").strip()[:500]
+        norm = normalize_text(question) or question.lower()
+        gap, created = KnowledgeGap.objects.get_or_create(
+            language="en",
+            normalized=norm,
+            defaults={
+                "question": question,
+                "category_hint": ticket.department.name if ticket.department_id else "Support",
+                "occurrences": 1,
+                "notes": f"Flagged from Support Ticket {ticket.number} by @{request.user.username}",
+            },
+        )
+        if not created:
+            gap.occurrences += 1
+            gap.notes = (gap.notes + f"\nAlso flagged from {ticket.number}").strip()
+            gap.save(update_fields=["occurrences", "notes", "updated_at"])
+        services._event(
+            ticket,
+            ticket.events.model.Kind.NOTE,
+            actor=request.user,
+            body=f"Flagged as recurring FAQ candidate (Gap #{gap.id}).",
+            internal=True,
+        )
+        return ok({"gap_id": gap.id, "question": gap.question, "occurrences": gap.occurrences}, "Flagged for Knowledge Base FAQ creation", status=201)

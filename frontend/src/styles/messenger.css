@@ -457,19 +457,6 @@ html.dark .msg-thread-row:hover {
   box-shadow: var(--popover-shadow, var(--shadow-lg));
 }
 
-.msg-action-popover {
-  position: fixed;
-  z-index: 1020;
-  width: 224px;
-  max-width: calc(100vw - 20px);
-  background: var(--bg-popover-solid, #ffffff);
-  color: var(--text-primary);
-  border: 1px solid var(--popover-border, var(--border-color));
-  border-radius: 14px;
-  padding: 6px;
-  box-shadow: var(--popover-shadow, var(--shadow-lg));
-}
-
 .msg-profile-popover-backdrop {
   position: fixed;
   inset: 0;
@@ -491,11 +478,19 @@ html.dark .msg-thread-row:hover {
   box-shadow: var(--popover-shadow, var(--shadow-lg));
 }
 
-.msg-action-popover {
-  position: fixed;
-  z-index: 1020;
-  width: 224px;
-  max-width: calc(100vw - 20px);
+.msg-bubble-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.msg-bubble-inline-menu {
+  position: absolute;
+  z-index: 120;
+  width: 220px;
+  max-width: calc(100vw - 44px);
   background: var(--bg-popover-solid, #ffffff);
   color: var(--text-primary);
   border: 1px solid var(--popover-border, var(--border-color));
@@ -554,6 +549,8 @@ html.dark .msg-thread-row:hover {
 .msg-chat-messages {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  touch-action: pan-y;
   padding: 18px 16px;
   display: flex;
   flex-direction: column;
@@ -568,30 +565,227 @@ html.dark .msg-thread-row:hover {
   transition: transform 0.14s ease;
 }
 
-.msg-hover-chevron {
+.msg-bubble-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+/* Desktop/Laptop Hover Action Pill (hidden on touch devices) */
+.msg-hover-pill {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-md);
   opacity: 0;
-  width: 24px;
-  height: 24px;
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  flex-shrink: 0;
+  z-index: 25;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .msg-hover-pill {
+    display: inline-flex;
+  }
+  .msg-bubble-row:hover .msg-hover-pill,
+  .msg-bubble-row:focus-within .msg-hover-pill,
+  .msg-hover-pill.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.msg-hover-pill-btn {
+  width: 26px;
+  height: 26px;
   border-radius: 999px;
   border: none;
-  background: var(--bg-input);
+  background: transparent;
   color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-size: 13px;
   cursor: pointer;
-  transition: opacity 0.15s ease, background 0.15s ease;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+
+.msg-hover-pill-btn:hover {
+  background: var(--bg-input);
+  color: var(--brand-blue);
+  transform: scale(1.08);
+}
+
+/* Floating Emoji Bar & Action Menu */
+.msg-emoji-bar {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-lg);
+  z-index: 65;
+}
+
+.msg-emoji-bar.me {
+  right: 0;
+}
+
+.msg-emoji-bar.other {
+  left: 0;
+}
+
+.msg-emoji-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  font-size: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.msg-emoji-btn:hover {
+  background: var(--bg-input);
+  transform: scale(1.2);
+}
+
+/* Reaction Chips Below Bubble */
+.msg-reactions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.msg-reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.msg-reaction-chip.reacted {
+  border-color: var(--brand-blue);
+  background: rgba(75, 107, 251, 0.14);
+  color: var(--brand-blue);
+}
+
+/* Quote Jump Highlight Animation */
+@keyframes msgQuoteFlash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+  }
+  45% {
+    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.35);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+  }
+}
+
+.msg-quote-flash .msg-bubble {
+  animation: msgQuoteFlash 1.2s ease-out;
+}
+
+/* Sticky Pinned Banner */
+.msg-pinned-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--bg-surface-alt);
+  border-bottom: 1px solid var(--border-color);
+  cursor: pointer;
+  flex-shrink: 0;
+  z-index: 20;
+}
+
+.msg-pinned-banner:hover {
+  background: var(--bg-input);
+}
+
+/* @kuconnect AI Teal-Bordered Card */
+.msg-bubble.ai-teal {
+  background: var(--bg-surface);
+  border: 1.5px solid #0d9488;
+  border-left: 4px solid #0d9488;
+  color: var(--text-primary);
+}
+
+/* Rich Shared Cards (AI_CARD & QUIZ_RESULT) */
+.msg-shared-card {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(13, 148, 136, 0.35);
+  background: rgba(13, 148, 136, 0.08);
+  color: inherit;
+}
+
+.msg-bubble.me .msg-shared-card {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+/* Voice Note Speed Control */
+.msg-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.msg-voice-speed-btn {
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(15, 23, 42, 0.08);
+  color: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
   flex-shrink: 0;
 }
 
-.msg-bubble-row:hover .msg-hover-chevron,
-.msg-hover-chevron:focus-visible {
-  opacity: 1;
+.msg-bubble.me .msg-voice-speed-btn {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #ffffff;
 }
 
-.msg-hover-chevron:hover {
-  background: rgba(75, 107, 251, 0.18);
-  color: var(--brand-blue);
+/* Dedicated Contact / About Me Profile View (not floating over chat) */
+.msg-contact-drawer {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
 }
 
 .msg-reply-quote {
@@ -602,6 +796,7 @@ html.dark .msg-thread-row:hover {
   background: rgba(0, 0, 0, 0.08);
   font-size: 11.5px;
   line-height: 1.35;
+  cursor: pointer;
 }
 
 .msg-bubble.me .msg-reply-quote {

@@ -60,6 +60,7 @@ class ThreadUserState(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="thread_user_states"
     )
     is_muted = models.BooleanField(default=False)
+    muted_until = models.DateTimeField(null=True, blank=True)
     is_pinned = models.BooleanField(default=False)
     is_archived = models.BooleanField(default=False)
     is_marked = models.BooleanField(default=False)
@@ -114,6 +115,8 @@ class DirectMessage(models.Model):
         POLL = "POLL", "Poll"
         STUDY_INVITE = "STUDY_INVITE", "Study Session Invite"
         AUDIO_CALL = "AUDIO_CALL", "Voice / Audio Room"
+        AI_CARD = "AI_CARD", "Shared AI Card"
+        QUIZ_RESULT = "QUIZ_RESULT", "Shared Quiz Scorecard"
 
     thread = models.ForeignKey(MessageThread, on_delete=models.CASCADE, related_name="messages")
     sender = models.ForeignKey(
@@ -133,6 +136,10 @@ class DirectMessage(models.Model):
     attachment_mime = models.CharField(max_length=120, blank=True)
     attachment_size = models.PositiveIntegerField(null=True, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
+    is_pinned = models.BooleanField(default=False, db_index=True)
+    pinned_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
     is_ai_response = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
@@ -232,6 +239,8 @@ class FriendPost(models.Model):
     post_type = models.CharField(max_length=24, choices=PostType.choices, default=PostType.USER_STATUS, db_index=True)
     headline = models.CharField(max_length=160)
     caption = models.TextField(max_length=1000, blank=True)
+    video = models.FileField(upload_to="friend_posts/videos/%Y/%m/", null=True, blank=True)
+    video_duration_seconds = models.FloatField(default=0.0)
     expires_at = models.DateTimeField(db_index=True)
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
@@ -269,3 +278,60 @@ class FriendPostComment(models.Model):
 
     def __str__(self):
         return f"Comment by {self.author.username} on FriendPost #{self.post_id}"
+
+
+class FriendPostVideoSlide(models.Model):
+    """60-second status video slice (up to 3 slices / 180 seconds max)."""
+
+    post = models.ForeignKey(FriendPost, on_delete=models.CASCADE, related_name="video_slides")
+    order = models.PositiveSmallIntegerField(default=1)
+    start_seconds = models.FloatField(default=0.0)
+    end_seconds = models.FloatField(default=60.0)
+
+    class Meta:
+        ordering = ["order", "id"]
+
+    def __str__(self):
+        return f"VideoSlide #{self.order} ({self.start_seconds}s-{self.end_seconds}s) on FriendPost #{self.post_id}"
+
+
+class MessageReaction(models.Model):
+    """Per-user emoji reaction toggle on a chat message."""
+
+    message = models.ForeignKey(DirectMessage, on_delete=models.CASCADE, related_name="reactions")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="message_reactions"
+    )
+    emoji = models.CharField(max_length=16)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("message", "user", "emoji")
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"{self.user.username} reacted {self.emoji} on msg {self.message_id}"
+
+
+class ContactUnmaskGrant(models.Model):
+    """Per-peer permission revealing a user's phone number strictly to one chat partner."""
+
+    class Status(models.TextChoices):
+        REQUESTED = "REQUESTED", "Requested"
+        APPROVED = "APPROVED", "Approved"
+        REVOKED = "REVOKED", "Revoked"
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="contact_unmask_grants_given"
+    )
+    viewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="contact_unmask_grants_received"
+    )
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.REQUESTED, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("owner", "viewer")
+
+    def __str__(self):
+        return f"{self.owner.username} -> {self.viewer.username} ({self.status})"

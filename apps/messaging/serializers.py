@@ -4,10 +4,12 @@ from apps.accounts import presence
 from apps.accounts.models import mask_phone
 
 from .models import (
+    ContactUnmaskGrant,
     DirectMessage,
     FriendPost,
     FriendPostComment,
     FriendPostPhoto,
+    FriendPostVideoSlide,
     GroupInvite,
     MessageThread,
     StarredMessage,
@@ -22,6 +24,8 @@ class DirectMessageSerializer(serializers.ModelSerializer):
     attachment_url = serializers.SerializerMethodField()
     is_starred = serializers.SerializerMethodField()
     is_read = serializers.SerializerMethodField()
+    is_delivered = serializers.SerializerMethodField()
+    reactions = serializers.SerializerMethodField()
     reply_to_preview = serializers.SerializerMethodField()
 
     class Meta:
@@ -41,10 +45,13 @@ class DirectMessageSerializer(serializers.ModelSerializer):
             "attachment_mime",
             "attachment_size",
             "metadata",
+            "is_pinned",
+            "reactions",
             "reply_to_preview",
             "deleted_for_everyone",
             "is_ai_response",
             "is_starred",
+            "is_delivered",
             "is_read",
             "created_at",
         ]
@@ -57,9 +64,12 @@ class DirectMessageSerializer(serializers.ModelSerializer):
             "sender_avatar_color",
             "sender_avatar_url",
             "attachment_url",
+            "is_pinned",
+            "reactions",
             "reply_to_preview",
             "deleted_for_everyone",
             "is_starred",
+            "is_delivered",
             "is_read",
             "created_at",
         ]
@@ -119,14 +129,32 @@ class DirectMessageSerializer(serializers.ModelSerializer):
             return obj.id <= other_reads
         return False
 
+    def get_is_delivered(self, obj) -> bool:
+        if self.get_is_read(obj):
+            return True
+        return bool(self.context.get("other_online", False))
+
+    def get_reactions(self, obj) -> list[dict]:
+        req_user = self.context.get("request_user")
+        req_uid = req_user.id if req_user else None
+        grouped = {}
+        for r in obj.reactions.all():
+            entry = grouped.setdefault(r.emoji, {"emoji": r.emoji, "count": 0, "reacted_by_me": False})
+            entry["count"] += 1
+            if req_uid and r.user_id == req_uid:
+                entry["reacted_by_me"] = True
+        return list(grouped.values())
+
 
 class MessageThreadListSerializer(serializers.ModelSerializer):
     last_message = serializers.SerializerMethodField()
+    pinned_message = serializers.SerializerMethodField()
     recipient = serializers.SerializerMethodField()
     participants_list = serializers.SerializerMethodField()
     unread_count = serializers.SerializerMethodField()
     message_count = serializers.SerializerMethodField()
     is_muted = serializers.SerializerMethodField()
+    muted_until = serializers.SerializerMethodField()
     is_pinned = serializers.SerializerMethodField()
     is_archived = serializers.SerializerMethodField()
     is_marked = serializers.SerializerMethodField()
@@ -151,11 +179,13 @@ class MessageThreadListSerializer(serializers.ModelSerializer):
             "is_readonly_announcements",
             "last_message_at",
             "last_message",
+            "pinned_message",
             "recipient",
             "participants_list",
             "unread_count",
             "message_count",
             "is_muted",
+            "muted_until",
             "is_pinned",
             "is_archived",
             "is_marked",
@@ -175,8 +205,22 @@ class MessageThreadListSerializer(serializers.ModelSerializer):
         return None
 
     def get_is_muted(self, obj) -> bool:
+        from django.utils import timezone
+
         st = self._user_state(obj)
-        return st.is_muted if st else False
+        if not st:
+            return False
+        if st.muted_until and st.muted_until > timezone.now():
+            return True
+        return bool(st.is_muted)
+
+    def get_muted_until(self, obj):
+        from django.utils import timezone
+
+        st = self._user_state(obj)
+        if st and st.muted_until and st.muted_until > timezone.now():
+            return st.muted_until.isoformat()
+        return None
 
     def get_is_pinned(self, obj) -> bool:
         st = self._user_state(obj)
@@ -280,19 +324,42 @@ class MessageThreadListSerializer(serializers.ModelSerializer):
                 "availability_status": "ONLINE",
             }
         prof = getattr(other, "student_profile", None)
+        raw_phone = prof.phone if prof else ""
+        viewer_grant = ContactUnmaskGrant.objects.filter(owner=other, viewer=req_user).first()
+        owner_grant = ContactUnmaskGrant.objects.filter(owner=req_user, viewer=other).first()
+        unmask_status = viewer_grant.status if viewer_grant else "NONE"
+        peer_unmask_request = owner_grant.status if owner_grant else "NONE"
         return {
             "id": other.id,
             "username": other.username,
             "display_name": other.display_name,
             "role": other.role,
+            "university": prof.university if prof else "",
+            "campus": prof.campus if prof else "",
+            "department": prof.department if prof else "",
             "programme": prof.programme if prof else "",
             "faculty": prof.faculty if prof else "",
             "year_of_study": prof.year_of_study if prof else None,
+            "bio": prof.bio if prof else "",
+            "contact_masked": mask_phone(raw_phone),
+            "unmasked_phone": raw_phone if unmask_status == ContactUnmaskGrant.Status.APPROVED else "",
+            "unmask_status": unmask_status,
+            "peer_unmask_request": peer_unmask_request,
             "avatar_color": prof.avatar_color if prof else "#4b6bfb",
             "avatar_url": prof.avatar.url if (prof and prof.avatar) else "",
             "availability_status": presence.get_presence_status(other, profile=prof),
             "is_online": presence.is_user_online(other, profile=prof),
             "last_seen": prof.last_seen if prof else None,
+        }
+
+    def get_pinned_message(self, obj):
+        pinned = obj.messages.filter(is_pinned=True, deleted_for_everyone=False).select_related("sender").order_by("-id").first()
+        if not pinned:
+            return None
+        return {
+            "id": pinned.id,
+            "body": pinned.body or pinned.attachment_name or pinned.message_type,
+            "sender_name": pinned.sender.display_name if pinned.sender else "",
         }
 
     def get_unread_count(self, obj) -> int:
@@ -368,6 +435,17 @@ class FriendPostPhotoSerializer(serializers.ModelSerializer):
         return obj.image.url if obj.image else ""
 
 
+class FriendPostVideoSlideSerializer(serializers.ModelSerializer):
+    url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FriendPostVideoSlide
+        fields = ["id", "order", "start_seconds", "end_seconds", "url"]
+
+    def get_url(self, obj) -> str:
+        return obj.post.video.url if obj.post and obj.post.video else ""
+
+
 class FriendPostCommentSerializer(serializers.ModelSerializer):
     author_username = serializers.CharField(source="author.username", read_only=True)
     author_name = serializers.CharField(source="author.display_name", read_only=True)
@@ -383,6 +461,8 @@ class FriendPostSerializer(serializers.ModelSerializer):
     author_avatar_url = serializers.SerializerMethodField()
     author_avatar_color = serializers.SerializerMethodField()
     photos = FriendPostPhotoSerializer(many=True, read_only=True)
+    video_url = serializers.SerializerMethodField()
+    video_slides = FriendPostVideoSlideSerializer(many=True, read_only=True)
     comments = FriendPostCommentSerializer(many=True, read_only=True)
     comment_count = serializers.SerializerMethodField()
     minutes_remaining = serializers.SerializerMethodField()
@@ -399,12 +479,18 @@ class FriendPostSerializer(serializers.ModelSerializer):
             "author_avatar_url",
             "author_avatar_color",
             "photos",
+            "video_url",
+            "video_duration_seconds",
+            "video_slides",
             "comments",
             "comment_count",
             "created_at",
             "expires_at",
             "minutes_remaining",
         ]
+
+    def get_video_url(self, obj) -> str:
+        return obj.video.url if obj.video else ""
 
     def get_author_username(self, obj) -> str:
         return obj.author.username if obj.author else "kuconnect.system"

@@ -256,6 +256,43 @@ export const api = {
     request(`/api/v1/chat/sessions/${publicId}/`, { method: "DELETE" }),
   sendChatFeedback: (message_id, rating) =>
     request("/api/v1/feedback/", { method: "POST", body: JSON.stringify({ message_id, rating }) }),
+  simulateCgpa: (payload) =>
+    request("/api/v1/chat/cgpa-simulate/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // Smart Escalation & Support Ticketing Portal
+  getSupportDepartments: () => request("/api/v1/support/departments/").then(asList),
+  getSupportTickets: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set("status", params.status);
+    if (params.department) qs.set("department", params.department);
+    if (params.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request(`/api/v1/support/tickets/${suffix}`).then(asList);
+  },
+  getSupportTicketDetail: (publicId) => request(`/api/v1/support/tickets/${publicId}/`),
+  createSupportTicket: (payload) =>
+    request("/api/v1/support/tickets/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateSupportTicket: (publicId, payload) =>
+    request(`/api/v1/support/tickets/${publicId}/`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  commentSupportTicket: (publicId, body, internal = false) =>
+    request(`/api/v1/support/tickets/${publicId}/comments/`, {
+      method: "POST",
+      body: JSON.stringify({ body, internal }),
+    }),
+  flagTicketForFaq: (publicId, question = "") =>
+    request(`/api/v1/support/tickets/${publicId}/flag-for-faq/`, {
+      method: "POST",
+      body: JSON.stringify({ question }),
+    }),
 
   // Departments, Courses, Course Units & AI Daily Quizzes
   getQuizCatalog: (institution_type = "") =>
@@ -284,6 +321,17 @@ export const api = {
     }),
   getMyQuizAttempts: () => request("/api/v1/quizzes/my-attempts/"),
   getQuizLeaderboard: () => request("/api/v1/quizzes/leaderboard/"),
+  quizMeFromTopic: (payload) =>
+    request("/api/v1/quizzes/quiz-me/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  explainQuizQuestion: (payload) =>
+    request("/api/v1/quizzes/explain-question/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getWeakTopics: () => request("/api/v1/quizzes/weak-topics/"),
 
   // Messenger Threads & Messages
   getThreads: () => request("/api/v1/messages/threads/"),
@@ -324,14 +372,35 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ scope }),
     }),
+  toggleReaction: (messageId, emoji) =>
+    request(`/api/v1/messages/messages/${messageId}/react/`, {
+      method: "POST",
+      body: JSON.stringify({ emoji }),
+    }),
+  togglePinMessage: (messageId) =>
+    request(`/api/v1/messages/messages/${messageId}/pin/`, {
+      method: "POST",
+    }),
+  contactUnmaskAction: (peer_username, action) =>
+    request("/api/v1/messages/contacts/unmask/", {
+      method: "POST",
+      body: JSON.stringify({ peer_username, action }),
+    }),
+  getStudyDiscovery: () => request("/api/v1/messages/study-discovery/"),
+  joinGroupThread: (threadId) =>
+    request(`/api/v1/messages/threads/${threadId}/join/`, { method: "POST" }),
   getFriendPosts: () => request("/api/v1/messages/friend-posts/"),
-  createFriendPost: ({ headline, caption, photos = [] }) => {
+  createFriendPost: ({ headline, caption, photos = [], video = null, videoDuration = 0 }) => {
     const fd = new FormData();
     if (headline) fd.append("headline", headline);
     if (caption) fd.append("caption", caption);
     photos.slice(0, 5).forEach((ph) => {
       if (ph) fd.append("photos", ph);
     });
+    if (video) {
+      fd.append("video", video);
+      fd.append("video_duration_seconds", String(videoDuration || 0));
+    }
     return request("/api/v1/messages/friend-posts/", { method: "POST", body: fd });
   },
   deleteFriendPost: (postId) =>
@@ -430,6 +499,10 @@ export const api = {
       if (payload.title) fd.append("title", payload.title);
       if (payload.extracted_text) fd.append("extracted_text", payload.extracted_text);
       if (payload.institution_type) fd.append("institution_type", payload.institution_type);
+      if (payload.effective_from) fd.append("effective_from", payload.effective_from);
+      if (payload.valid_until) fd.append("valid_until", payload.valid_until);
+      if (payload.approval_status) fd.append("approval_status", payload.approval_status);
+      if (payload.department_scope) fd.append("department_scope", payload.department_scope);
       return request("/api/v1/knowledge/rag-documents/", { method: "POST", body: fd });
     }
     return request("/api/v1/knowledge/rag-documents/", { method: "POST", body: JSON.stringify(payload) });
@@ -438,8 +511,25 @@ export const api = {
     request(`/api/v1/knowledge/rag-documents/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
   knowledgeArchiveRagDoc: (id) =>
     request(`/api/v1/knowledge/rag-documents/${id}/`, { method: "DELETE" }),
+  knowledgeRollbackRagDoc: (id, version = null) =>
+    request(`/api/v1/knowledge/rag-documents/${id}/rollback/`, {
+      method: "POST",
+      body: JSON.stringify(version !== null ? { version } : {}),
+    }),
   knowledgeGenerateQuizBank: (docId) =>
     request(`/api/v1/knowledge/rag-documents/${docId}/generate-quiz-bank/`, { method: "POST" }),
+  knowledgeGetUnansweredClusters: () => request("/api/v1/knowledge/unanswered-clusters/"),
+  knowledgePromoteUnansweredCluster: (payload) =>
+    request("/api/v1/knowledge/unanswered-clusters/promote/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  knowledgeSandboxTest: (payload) =>
+    request("/api/v1/knowledge/sandbox-test/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  knowledgeGetAnalytics: () => request("/api/v1/knowledge/analytics/"),
   knowledgeGetQuestionBank: () => request("/api/v1/quizzes/knowledge/review-bank/"),
   knowledgeReviewQuestionBank: (id, review_status) =>
     request(`/api/v1/quizzes/knowledge/review-bank/${id}/`, {

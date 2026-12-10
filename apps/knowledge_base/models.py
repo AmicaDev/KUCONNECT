@@ -316,6 +316,12 @@ class UploadedDocument(models.Model):
         PROCESSED = "PROCESSED", "Processed"
         FAILED = "FAILED", "Processing Failed"
 
+    class ApprovalStatus(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        PENDING_APPROVAL = "PENDING_APPROVAL", "Pending Approval"
+        APPROVED = "APPROVED", "Approved & Live"
+        ARCHIVED = "ARCHIVED", "Archived"
+
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     title = models.CharField(max_length=200)
     file = models.FileField(upload_to="documents/%Y/%m/", blank=True, null=True)
@@ -324,6 +330,17 @@ class UploadedDocument(models.Model):
     file_size_bytes = models.PositiveIntegerField(default=0)
     content_type = models.CharField(max_length=100, default="text/plain")
     status = models.CharField(max_length=20, choices=DocStatus.choices, default=DocStatus.PENDING)
+    approval_status = models.CharField(
+        max_length=20,
+        choices=ApprovalStatus.choices,
+        default=ApprovalStatus.APPROVED,
+        db_index=True,
+    )
+    effective_from = models.DateField(null=True, blank=True)
+    valid_until = models.DateField(null=True, blank=True, db_index=True)
+    version = models.PositiveIntegerField(default=1)
+    revision_history = models.JSONField(default=list, blank=True)
+    department_scope = models.CharField(max_length=120, blank=True, default="")
     is_archived = models.BooleanField(default=False, db_index=True)
     institution_type = models.CharField(
         max_length=20,

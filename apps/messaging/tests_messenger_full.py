@@ -1159,6 +1159,64 @@ class MessengerFullIntegrationTest(TestCase):
         exp_c = self.client.post(f"/api/v1/messages/friend-posts/{fp_id}/comments/", {"emoji": "❤️"}, format="json")
         self.assertEqual(exp_c.status_code, 410)
 
+        # 4b. Friend Post video status: >3 min rejected, 2m25s auto-splits into 3x1min slides, 45s is 1 slide
+        self.client.force_authenticate(user=self.alice)
+        too_long_vid = SimpleUploadedFile("long.mp4", b"FAKE_MP4", content_type="video/mp4")
+        v_over = self.client.post(
+            "/api/v1/messages/friend-posts/",
+            {"headline": "Too long", "video": too_long_vid, "video_duration_seconds": "181"},
+            format="multipart",
+        )
+        self.assertEqual(v_over.status_code, 400)
+
+        split_vid = SimpleUploadedFile("split.mp4", b"FAKE_MP4_2", content_type="video/mp4")
+        v_split = self.client.post(
+            "/api/v1/messages/friend-posts/",
+            {"headline": "Campus Tour", "video": split_vid, "video_duration_seconds": "145"},
+            format="multipart",
+        )
+        self.assertEqual(v_split.status_code, 201)
+        slides = v_split.json()["data"]["video_slides"]
+        self.assertEqual(len(slides), 3)
+        self.assertEqual((slides[0]["start_seconds"], slides[0]["end_seconds"]), (0.0, 60.0))
+        self.assertEqual((slides[1]["start_seconds"], slides[1]["end_seconds"]), (60.0, 120.0))
+        self.assertEqual((slides[2]["start_seconds"], slides[2]["end_seconds"]), (120.0, 145.0))
+
+        short_vid = SimpleUploadedFile("short.mp4", b"FAKE_MP4_3", content_type="video/mp4")
+        v_short = self.client.post(
+            "/api/v1/messages/friend-posts/",
+            {"headline": "Quick Clip", "video": short_vid, "video_duration_seconds": "45"},
+            format="multipart",
+        )
+        self.assertEqual(v_short.status_code, 201)
+        self.assertEqual(len(v_short.json()["data"]["video_slides"]), 1)
+
+        # 4c. Private reply from group chat opens 1-on-1 inbox cleanly without leaking to group
+        grp = self.client.post("/api/v1/messages/threads/create-group/", {"title": "Project Alpha"}, format="json").json()["data"]
+        grp_id = grp["id"]
+        from apps.messaging.models import MessageThread
+
+        MessageThread.objects.get(pk=grp_id).participants.add(self.bob)
+        self.client.post(f"/api/v1/messages/threads/{grp_id}/send/", {"body": "Hello"}, format="json")
+
+        self.client.force_authenticate(user=self.bob)
+        open_dm = self.client.post("/api/v1/messages/start/", {"recipient_username": "alice.ku", "message": ""}, format="json")
+        self.assertEqual(open_dm.status_code, 200)
+        self.assertIsNone(open_dm.json()["data"]["message"])
+        dm_tid = open_dm.json()["data"]["thread_id"]
+        priv_send = self.client.post(
+            f"/api/v1/messages/threads/{dm_tid}/send/",
+            {
+                "body": "Hey Alice, replying privately!",
+                "metadata": {"private_reply_quote": {"sender_name": "Alice Nakalema", "group_title": "Project Alpha", "body": "Hello"}},
+            },
+            format="json",
+        )
+        self.assertEqual(priv_send.status_code, 201)
+        self.assertEqual(priv_send.json()["data"]["message"]["metadata"]["private_reply_quote"]["body"], "Hello")
+        grp_msgs = self.client.get(f"/api/v1/messages/threads/{grp_id}/").json()["data"]
+        self.assertFalse(any("replying privately" in (m.get("body") or "") for m in grp_msgs))
+
         # 5. AI fee/meals variation advisory present on fees enquiry, omitted on Python coding query
         fee_chat = self.client.post(
             "/api/v1/chat/message/",
@@ -1175,5 +1233,370 @@ class MessengerFullIntegrationTest(TestCase):
         )
         self.assertIn(code_chat.status_code, (200, 201))
         self.assertNotIn("fee structures", code_chat.json()["data"]["assistant_message"]["content"])
+
+    def test_phase1_messenger_ux_reactions_pin_unmask_and_ai_quiz_me(self):
+        from apps.accounts.models import StudentProfile
+        from apps.messaging.models import MessageThread
+
+        StudentProfile.objects.update_or_create(
+            user=self.alice,
+            defaults={
+                "phone": "+256772555111",
+                "campus": "Ggaba",
+                "department": "Computing & IT",
+                "programme": "BSc Computer Science",
+                "year_of_study": 3,
+                "onboarding_completed": True,
+            },
+        )
+        charlie = User.objects.create_user(
+            username="charlie.ku",
+            email="charlie@ku.ac.ug",
+            password="Password123!",
+            first_name="Charlie",
+            last_name="Okello",
+            email_verified=True,
+        )
+
+        # 1. Start DM between Alice and Bob, send message, test reactions & pinning
+        self.client.force_authenticate(user=self.alice)
+        dm = self.client.post("/api/v1/messages/start/", {"recipient_username": "bob.ku", "message": "Hello Bob!"}, format="json")
+        self.assertIn(dm.status_code, (200, 201))
+        dm_id = dm.json()["data"]["thread_id"]
+        msg_id = dm.json()["data"]["message"]["id"]
+
+        # Toggle reaction on & off
+        r1 = self.client.post(f"/api/v1/messages/messages/{msg_id}/react/", {"emoji": "👍"}, format="json")
+        self.assertEqual(r1.status_code, 200)
+        self.assertTrue(any(r["emoji"] == "👍" and r["count"] == 1 and r["reacted_by_me"] for r in r1.json()["data"]["reactions"]))
+
+        r2 = self.client.post(f"/api/v1/messages/messages/{msg_id}/react/", {"emoji": "👍"}, format="json")
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["data"]["reactions"], [])
+
+        # Pin message in DM & verify thread list exposes pinned_message
+        p1 = self.client.post(f"/api/v1/messages/messages/{msg_id}/pin/", format="json")
+        self.assertEqual(p1.status_code, 200)
+        self.assertTrue(p1.json()["data"]["is_pinned"])
+        threads_alice = self.client.get("/api/v1/messages/threads/").json()["data"]
+        dm_entry = next(t for t in threads_alice if t["id"] == dm_id)
+        self.assertEqual(dm_entry["pinned_message"]["id"], msg_id)
+
+        # Group pinning permission: non-admin member (Bob) gets 403, creator (Alice) succeeds
+        grp = self.client.post("/api/v1/messages/threads/create-group/", {"title": "BIT 3102 Study Group"}, format="json").json()["data"]
+        grp_id = grp["id"]
+        MessageThread.objects.get(pk=grp_id).participants.add(self.bob)
+        g_msg = self.client.post(f"/api/v1/messages/threads/{grp_id}/send/", {"body": "@kuconnect explain pointers in C"}, format="json")
+        self.assertEqual(g_msg.status_code, 201)
+        self.assertIsNotNone(g_msg.json()["data"]["ai_reply"])
+        g_msg_id = g_msg.json()["data"]["message"]["id"]
+
+        self.client.force_authenticate(user=self.bob)
+        p_forbid = self.client.post(f"/api/v1/messages/messages/{g_msg_id}/pin/", format="json")
+        self.assertEqual(p_forbid.status_code, 403)
+
+        self.client.force_authenticate(user=self.alice)
+        p_ok = self.client.post(f"/api/v1/messages/messages/{g_msg_id}/pin/", format="json")
+        self.assertEqual(p_ok.status_code, 200)
+        self.assertTrue(p_ok.json()["data"]["is_pinned"])
+
+        # 2. Per-chat Contact Unmasking: Bob sees Alice masked until Alice approves, and Charlie STILL sees Alice masked
+        self.client.force_authenticate(user=self.bob)
+        bob_threads = self.client.get("/api/v1/messages/threads/").json()["data"]
+        alice_dm = next(t for t in bob_threads if t["id"] == dm_id)
+        self.assertEqual(alice_dm["recipient"]["unmask_status"], "NONE")
+        self.assertEqual(alice_dm["recipient"]["unmasked_phone"], "")
+
+        req_u = self.client.post("/api/v1/messages/contacts/unmask/", {"peer_username": "alice.ku", "action": "request"}, format="json")
+        self.assertEqual(req_u.status_code, 200)
+
+        self.client.force_authenticate(user=self.alice)
+        app_u = self.client.post("/api/v1/messages/contacts/unmask/", {"peer_username": "bob.ku", "action": "approve"}, format="json")
+        self.assertEqual(app_u.status_code, 200)
+
+        self.client.force_authenticate(user=self.bob)
+        bob_threads_after = self.client.get("/api/v1/messages/threads/").json()["data"]
+        alice_dm_after = next(t for t in bob_threads_after if t["id"] == dm_id)
+        self.assertEqual(alice_dm_after["recipient"]["unmask_status"], "APPROVED")
+        self.assertEqual(alice_dm_after["recipient"]["unmasked_phone"], "+256772555111")
+
+        # Charlie must NOT see Alice's unmasked phone
+        self.client.force_authenticate(user=charlie)
+        c_dm = self.client.post("/api/v1/messages/start/", {"recipient_username": "alice.ku", "message": "Hi Alice"}, format="json")
+        c_dm_id = c_dm.json()["data"]["thread_id"]
+        c_threads = self.client.get("/api/v1/messages/threads/").json()["data"]
+        c_alice = next(t for t in c_threads if t["id"] == c_dm_id)
+        self.assertEqual(c_alice["recipient"]["unmask_status"], "NONE")
+        self.assertEqual(c_alice["recipient"]["unmasked_phone"], "")
+
+        # 3. Shared AI_CARD & QUIZ_RESULT cards
+        self.client.force_authenticate(user=self.alice)
+        card_res = self.client.post(
+            f"/api/v1/messages/threads/{dm_id}/send/",
+            {
+                "body": "KU Exam Portal Info",
+                "message_type": "AI_CARD",
+                "metadata": {"title": "KU Exam Portal", "summary": "Check marks at https://eportal.ku.ac.ug"},
+            },
+            format="json",
+        )
+        self.assertEqual(card_res.status_code, 201)
+        self.assertEqual(card_res.json()["data"]["message"]["message_type"], "AI_CARD")
+
+        # 4. AI Institutional Knowledge (Exam Portal + KU history) & Broader C Tutor
+        marks_chat = self.client.post("/api/v1/chat/message/", {"message": "Where can I check my final exam marks when released?"}, format="json")
+        self.assertIn(marks_chat.status_code, (200, 201))
+        self.assertIn("eportal.ku.ac.ug", marks_chat.json()["data"]["assistant_message"]["content"])
+
+        ku_info = self.client.post("/api/v1/chat/message/", {"message": "When was Kampala University founded and who are the directors?"}, format="json")
+        self.assertIn(ku_info.status_code, (200, 201))
+        self.assertIn("1999", ku_info.json()["data"]["assistant_message"]["content"])
+        self.assertIn("ku.ac.ug", ku_info.json()["data"]["assistant_message"]["content"])
+
+        c_chat = self.client.post("/api/v1/chat/message/", {"message": "Show me a C program with pointers and structs"}, format="json")
+        self.assertIn(c_chat.status_code, (200, 201))
+        self.assertIn("stdio.h", c_chat.json()["data"]["assistant_message"]["content"])
+
+        # 5. "Quiz Me on This" & Post-Quiz "Ask AI to Elaborate"
+        qm = self.client.post(
+            "/api/v1/quizzes/quiz-me/",
+            {"topic": "Pointers in C", "content": "Pointers store memory addresses in C.", "num_questions": 5},
+            format="json",
+        )
+        self.assertEqual(qm.status_code, 201)
+        self.assertEqual(len(qm.json()["data"]["quiz"]["questions"]), 5)
+
+        elab = self.client.post(
+            "/api/v1/quizzes/explain-question/",
+            {
+                "question_text": "What does the & operator do in C?",
+                "chosen_answer": "Dereferences a pointer",
+                "correct_answer": "Returns the memory address of a variable",
+                "follow_up": "Can you give a short example?",
+            },
+            format="json",
+        )
+        self.assertEqual(elab.status_code, 200)
+        self.assertIn("memory address", elab.json()["data"]["explanation"].lower())
+
+    def test_phase2_cgpa_weak_topics_discovery_and_kb_lifecycle(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from apps.accounts.models import StudentProfile
+        from apps.knowledge_base.models import KnowledgeGap
+        from apps.quizzes.models import Quiz, QuizAttempt
+
+        k_admin = User.objects.create_user(
+            username="kadmin_p2", email="kadmin_p2@ku.ac.ug", password="Pass1234!", role="KNOWLEDGE_ADMIN", email_verified=True
+        )
+        StudentProfile.objects.update_or_create(
+            user=self.alice,
+            defaults={"campus": "Ggaba", "department": "Computing & IT", "programme": "BIT", "onboarding_completed": True},
+        )
+        StudentProfile.objects.update_or_create(
+            user=self.bob,
+            defaults={"campus": "Ggaba", "department": "Computing & IT", "programme": "BIT", "onboarding_completed": True},
+        )
+
+        # 1. CGPA & Retake Impact Simulator (including retake replacement math)
+        self.client.force_authenticate(user=self.alice)
+        sim = self.client.post(
+            "/api/v1/chat/cgpa-simulate/",
+            {
+                "current_cgpa": 3.0,
+                "completed_credit_units": 30,
+                "courses": [
+                    {"name": "Algorithms", "credit_units": 4, "grade": "A", "is_retake": False},
+                    {"name": "Operating Systems", "credit_units": 3, "grade": "B+", "is_retake": True, "previous_gp": 0.0},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(sim.status_code, 200)
+        sim_data = sim.json()["data"]
+        self.assertGreater(sim_data["projected_cgpa"], 3.0)
+        self.assertEqual(sim_data["total_credit_units_after"], 34.0)  # Retake CU not double-counted
+        self.assertIn("Honours", sim_data["classification"])
+
+        # 2. Diagnostic Weak-Topic Remediation
+        qz = Quiz.objects.create(title="Pointers Drill", course_code="CSC210", department="Computing & IT", campus="Ggaba")
+        QuizAttempt.objects.create(user=self.alice, quiz=qz, score=1, total=5, campus="Ggaba")
+        wt = self.client.get("/api/v1/quizzes/weak-topics/")
+        self.assertEqual(wt.status_code, 200)
+        weak_list = wt.json()["data"]["weak_topics"]
+        self.assertTrue(any(w["course_code"] == "CSC210" and w["needs_remediation"] for w in weak_list))
+
+        # 3. Course-Matched Study Partner & Group Discovery + One-Click Join
+        self.client.force_authenticate(user=self.bob)
+        grp = self.client.post("/api/v1/messages/threads/create-group/", {"title": "BIT 3102 Evening Study"}, format="json").json()["data"]
+        grp_id = grp["id"]
+
+        self.client.force_authenticate(user=self.alice)
+        disc = self.client.get("/api/v1/messages/study-discovery/")
+        self.assertEqual(disc.status_code, 200)
+        disc_data = disc.json()["data"]
+        self.assertTrue(any(p["username"] == "bob.ku" and "Same Programme" in p["match_reasons"] for p in disc_data["matched_peers"]))
+        self.assertTrue(any(g["id"] == grp_id for g in disc_data["matched_groups"]))
+
+        join_r = self.client.post(f"/api/v1/messages/threads/{grp_id}/join/")
+        self.assertEqual(join_r.status_code, 200)
+        self.assertEqual(join_r.json()["data"]["thread_id"], grp_id)
+
+        # 4. KB Lifecycle: Expiry auto-archive, Versioning + Rollback, Sandbox Test, Cluster Promotion, Analytics
+        self.client.force_authenticate(user=k_admin)
+        yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
+        exp_doc = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {"title": "Old Semester Fees 2025", "extracted_text": "Old fee circular text.", "valid_until": yesterday},
+            format="json",
+        )
+        self.assertEqual(exp_doc.status_code, 201)
+        exp_id = exp_doc.json()["data"]["id"]
+
+        # Listing triggers auto-archiving of expired docs
+        listed = self.client.get("/api/v1/knowledge/rag-documents/").json()["data"]
+        exp_item = next(d for d in listed if d["id"] == exp_id)
+        self.assertTrue(exp_item["is_archived"])
+        self.assertTrue(exp_item["is_expired"])
+
+        # Draft -> Edit (v2) -> Rollback (v3 restoring v1) -> Approve
+        draft = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {"title": "Late Registration Policy", "extracted_text": "Late registration carries a 50,000 UGX surcharge after week 3.", "approval_status": "DRAFT"},
+            format="json",
+        ).json()["data"]
+        draft_id = draft["id"]
+
+        # Sandbox test against DRAFT document before publishing
+        sb = self.client.post(
+            "/api/v1/knowledge/sandbox-test/",
+            {"document_id": draft_id, "question": "What is the late registration surcharge?"},
+            format="json",
+        )
+        self.assertEqual(sb.status_code, 200)
+        self.assertIn("50,000", sb.json()["data"]["preview_answer"])
+
+        # Edit creates v2, rollback restores v1 text as v3
+        upd = self.client.patch(
+            f"/api/v1/knowledge/rag-documents/{draft_id}/",
+            {"extracted_text": "Erroneous draft edit."},
+            format="json",
+        ).json()["data"]
+        self.assertEqual(upd["version"], 2)
+
+        rb = self.client.post(f"/api/v1/knowledge/rag-documents/{draft_id}/rollback/", {"version": 1}, format="json")
+        self.assertEqual(rb.status_code, 200)
+        self.assertEqual(rb.json()["data"]["version"], 3)
+        self.assertIn("50,000", rb.json()["data"]["excerpt"])
+
+        # Unanswered Query Cluster & One-Click FAQ Promotion
+        gap = KnowledgeGap.objects.create(
+            question="How do I apply for a dead year at Kampala University?",
+            normalized="how do i apply for a dead year at kampala university",
+            occurrences=14,
+        )
+        cl = self.client.get("/api/v1/knowledge/unanswered-clusters/")
+        self.assertEqual(cl.status_code, 200)
+        self.assertTrue(any(c["id"] == gap.id for c in cl.json()["data"]["clusters"]))
+
+        prom = self.client.post(
+            "/api/v1/knowledge/unanswered-clusters/promote/",
+            {"gap_id": gap.id, "answer": "Submit a formal dead year application letter to the Academic Registrar before exams."},
+            format="json",
+        )
+        self.assertEqual(prom.status_code, 201)
+        self.assertTrue(prom.json()["data"]["gap_resolved"])
+
+        # Deflection & Engagement Analytics
+        an = self.client.get("/api/v1/knowledge/analytics/")
+        self.assertEqual(an.status_code, 200)
+        an_data = an.json()["data"]
+        self.assertIn("deflection_rate_pct", an_data)
+        self.assertTrue(any(d["id"] == exp_id for d in an_data["expiring_docs"]))
+
+    def test_phase3_smart_escalation_faq_flag_timed_mute_and_kb_notifications(self):
+        from apps.knowledge_base.models import KnowledgeGap
+        from apps.notifications.models import Notification
+
+        staff_officer = User.objects.create_user(
+            username="desk_officer", email="desk@ku.ac.ug", password="Pass1234!", role="STAFF", email_verified=True
+        )
+        k_admin = User.objects.create_user(
+            username="kadmin_p3", email="kadmin_p3@ku.ac.ug", password="Pass1234!", role="KNOWLEDGE_ADMIN", email_verified=True
+        )
+
+        # 1. Student starts AI chat, then escalates to Support Ticket with transcript attached
+        self.client.force_authenticate(user=self.alice)
+        chat_r = self.client.post("/api/v1/chat/message/", {"message": "My BIT 3102 exam mark is missing on the portal"}, format="json")
+        self.assertIn(chat_r.status_code, (200, 201))
+        session_id = chat_r.json()["data"]["session"]["public_id"]
+
+        depts = self.client.get("/api/v1/support/departments/")
+        self.assertEqual(depts.status_code, 200)
+        self.assertTrue(len(depts.json()["data"]) >= 3)
+
+        t_create = self.client.post(
+            "/api/v1/support/tickets/",
+            {
+                "subject": "Missing BIT 3102 Final Exam Mark",
+                "description": "I sat the exam at Ggaba campus but my mark is not showing.",
+                "session_id": session_id,
+                "include_conversation": True,
+            },
+            format="json",
+        )
+        self.assertEqual(t_create.status_code, 201)
+        t_pub_id = t_create.json()["data"]["public_id"]
+
+        # 2. Escalation Desk Officer views ticket + attached transcript, replies, resolves, and flags for FAQ
+        self.client.force_authenticate(user=staff_officer)
+        t_detail = self.client.get(f"/api/v1/support/tickets/{t_pub_id}/")
+        self.assertEqual(t_detail.status_code, 200)
+        self.assertIn("BIT 3102", t_detail.json()["data"]["conversation_excerpt"])
+
+        t_reply = self.client.post(
+            f"/api/v1/support/tickets/{t_pub_id}/comments/",
+            {"body": "We have contacted the Faculty Registrar to upload your mark.", "internal": False},
+            format="json",
+        )
+        self.assertEqual(t_reply.status_code, 201)
+
+        t_flag = self.client.post(f"/api/v1/support/tickets/{t_pub_id}/flag-for-faq/", format="json")
+        self.assertEqual(t_flag.status_code, 201)
+        self.assertTrue(KnowledgeGap.objects.filter(pk=t_flag.json()["data"]["gap_id"]).exists())
+
+        # 3. Knowledge Activation Notification broadcasts to active students
+        self.client.force_authenticate(user=k_admin)
+        before_cnt = Notification.objects.filter(recipient=self.alice).count()
+        kb_pub = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "Semester 2 Exam Timetable 2026",
+                "extracted_text": "Semester 2 exams begin on Monday 9:00 AM across all KU campuses.",
+                "approval_status": "APPROVED",
+                "notify_students": True,
+            },
+            format="json",
+        )
+        self.assertEqual(kb_pub.status_code, 201)
+        self.assertGreaterEqual(kb_pub.json()["data"]["notified_students"], 1)
+        self.assertGreater(Notification.objects.filter(recipient=self.alice).count(), before_cnt)
+
+        # 4. Smart Timed Mute (mute_hours=8 -> muted_until set; mute_hours=0 -> cleared)
+        self.client.force_authenticate(user=self.alice)
+        dm = self.client.post("/api/v1/messages/start/", {"recipient_username": "bob.ku", "message": "Lecture starting!"}, format="json")
+        dm_id = dm.json()["data"]["thread_id"]
+        m_on = self.client.post(f"/api/v1/messages/threads/{dm_id}/preferences/", {"mute_hours": 8}, format="json")
+        self.assertEqual(m_on.status_code, 200)
+        self.assertTrue(m_on.json()["data"]["is_muted"])
+        self.assertIsNotNone(m_on.json()["data"]["muted_until"])
+
+        m_off = self.client.post(f"/api/v1/messages/threads/{dm_id}/preferences/", {"mute_hours": 0}, format="json")
+        self.assertEqual(m_off.status_code, 200)
+        self.assertFalse(m_off.json()["data"]["is_muted"])
+        self.assertIsNone(m_off.json()["data"]["muted_until"])
+
+
+
 
 

@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bot, Check, Copy, Flag, Send, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Bot, Calculator, Check, Copy, FileCheck2, Flag, Headphones, Send, Share2, Sparkles, ThumbsDown, ThumbsUp } from "lucide-react";
 import { api } from "../api";
+import CgpaSimulatorModal from "../components/CgpaSimulatorModal";
+import ShareToMessengerModal from "../components/ShareToMessengerModal";
+import TalkToStaffModal from "../components/TalkToStaffModal";
 import { copyToClipboard, getChatTypographyStyle } from "../utils/chatAppearance";
+import { openPrintableActionChecklist } from "../utils/checklistPdf";
 
 const STARTER_SUGGESTIONS = [
   "What are the tuition fees for undergraduate degrees at Kampala University?",
@@ -13,6 +17,8 @@ const STARTER_SUGGESTIONS = [
 export function ChatbotPage({
   activeSessionId,
   onSessionCreated,
+  onOpenGeneratedQuiz,
+  onToast,
   prefs,
   profile,
 }) {
@@ -22,6 +28,11 @@ export function ChatbotPage({
   const [error, setError] = useState("");
   const [copiedId, setCopiedId] = useState(null);
   const [flaggedIds, setFlaggedIds] = useState({});
+  const [quizBusyId, setQuizBusyId] = useState(null);
+  const [sharePayload, setSharePayload] = useState(null);
+  const [cgpaOpen, setCgpaOpen] = useState(false);
+  const [staffOpen, setStaffOpen] = useState(false);
+  const [staffSubject, setStaffSubject] = useState("");
   const endRef = useRef(null);
   const textareaRef = useRef(null);
   const chatTypography = getChatTypographyStyle(prefs);
@@ -225,6 +236,81 @@ export function ChatbotPage({
                         </button>
                         <button
                           type="button"
+                          disabled={quizBusyId === (m.id || m.public_id)}
+                          onClick={async () => {
+                            const key = m.id || m.public_id;
+                            setQuizBusyId(key);
+                            try {
+                              const topicLine = (m.content || "").split("\n")[0].replace(/[#*`]/g, "").trim().slice(0, 90) || "Kampala University Study Topic";
+                              const res = await api.quizMeFromTopic({
+                                topic: topicLine,
+                                content: m.content || "",
+                                num_questions: 5,
+                              });
+                              if (res?.quiz && onOpenGeneratedQuiz) {
+                                onOpenGeneratedQuiz(res.quiz);
+                              }
+                            } catch (err) {
+                              setError(err.message || "Could not generate practice quiz.");
+                            } finally {
+                              setQuizBusyId(null);
+                            }
+                          }}
+                          className="ku-copy-btn"
+                          title="Generate a 5-question practice quiz on this explanation"
+                        >
+                          <Sparkles size={11} />
+                          {quizBusyId === (m.id || m.public_id) ? "Generating..." : "Quiz Me"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const title = (m.content || "").split("\n")[0].replace(/[#*`]/g, "").trim().slice(0, 100) || "KU Connect Action Checklist";
+                            const opened = openPrintableActionChecklist(m.content || "", { title, profile });
+                            if (!opened) setError("Please allow pop-ups to open the printable PDF checklist.");
+                          }}
+                          className="ku-copy-btn"
+                          title="Export as offline-ready printable PDF action checklist"
+                        >
+                          <FileCheck2 size={11} />
+                          Checklist PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const title = (m.content || "").split("\n")[0].replace(/[#*`]/g, "").trim().slice(0, 100) || "KU Connect AI Answer";
+                            setSharePayload({
+                              message_type: "AI_CARD",
+                              body: title,
+                              metadata: {
+                                title,
+                                summary: (m.content || "").slice(0, 700),
+                              },
+                            });
+                          }}
+                          className="ku-copy-btn"
+                          title="Share this AI answer to Messenger"
+                        >
+                          <Share2 size={11} />
+                          Share
+                        </button>
+                        {m.escalation_offered && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStaffSubject((m.topic || "AI Escalation Enquiry").slice(0, 120));
+                              setStaffOpen(true);
+                            }}
+                            className="ku-copy-btn"
+                            style={{ color: "#4b6bfb", borderColor: "rgba(75,107,251,0.4)" }}
+                            title="Open a tracked support ticket with full chat transcript attached"
+                          >
+                            <Headphones size={11} />
+                            Talk to Staff
+                          </button>
+                        )}
+                        <button
+                          type="button"
                           disabled={!m.public_id || flaggedIds[m.public_id]}
                           onClick={async () => {
                             if (!m.public_id) return;
@@ -271,6 +357,29 @@ export function ChatbotPage({
       {/* Auto-Expanding Downward Textarea Composer */}
       <div className="msg-composer">
         <div style={{ maxWidth: "880px", margin: "0 auto" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() => setCgpaOpen(true)}
+              className="ku-copy-btn"
+              style={{ padding: "4px 10px", fontSize: "11.5px", color: "#0d9488", borderColor: "rgba(13,148,136,0.4)" }}
+              title="Simulate semester GPA, retakes, and Honours classification"
+            >
+              <Calculator size={13} /> CGPA &amp; Retake Simulator
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStaffSubject("");
+                setStaffOpen(true);
+              }}
+              className="ku-copy-btn"
+              style={{ padding: "4px 10px", fontSize: "11.5px", color: "#4b6bfb", borderColor: "rgba(75,107,251,0.4)" }}
+              title="Escalate to Finance, Registry, or ICT with full chat transcript"
+            >
+              <Headphones size={13} /> Talk to Staff / My Tickets
+            </button>
+          </div>
           {error && <p style={{ margin: "0 0 6px", fontSize: "12px", color: "var(--danger)" }}>{error}</p>}
           <form onSubmit={handleSend} className="msg-composer-form" style={{ alignItems: "flex-end" }}>
             <div className="ku-chat-textarea-wrap">
@@ -293,6 +402,25 @@ export function ChatbotPage({
           </form>
         </div>
       </div>
+
+      <CgpaSimulatorModal open={cgpaOpen} onClose={() => setCgpaOpen(false)} />
+
+      <TalkToStaffModal
+        open={staffOpen}
+        onClose={() => setStaffOpen(false)}
+        sessionId={activeSessionId}
+        defaultSubject={staffSubject}
+        onCreated={(t) => onToast?.(`Support Ticket ${t.number} sent to ${t.department}`)}
+      />
+
+      <ShareToMessengerModal
+        open={Boolean(sharePayload)}
+        payload={sharePayload}
+        onClose={() => setSharePayload(null)}
+        onShared={(thread) => {
+          onToast?.(`Shared AI answer to ${thread.title || thread.recipient?.full_name || "Messenger"}`);
+        }}
+      />
     </div>
   );
 }

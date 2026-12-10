@@ -93,6 +93,7 @@ export function App() {
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [deleteThreadTarget, setDeleteThreadTarget] = useState(null);
   const [privateReplyQuote, setPrivateReplyQuote] = useState(null);
+  const [pendingQuiz, setPendingQuiz] = useState(null);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
 
   const lastMsgIdRef = useRef(null);
@@ -726,6 +727,38 @@ export function App() {
                 const res = await api.toggleStar(mid);
                 setMessages((prev) => prev.map((m) => (m.id === mid ? { ...m, is_starred: res.is_starred } : m)));
               }}
+              onToggleReaction={async (mid, emoji) => {
+                try {
+                  const res = await api.toggleReaction(mid, emoji);
+                  setMessages((prev) => prev.map((m) => (m.id === mid ? { ...m, reactions: res.reactions } : m)));
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : "Could not react to message");
+                }
+              }}
+              onTogglePinMessage={async (mid) => {
+                try {
+                  const res = await api.togglePinMessage(mid);
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === mid ? { ...m, is_pinned: res.is_pinned } : res.is_pinned ? { ...m, is_pinned: false } : m
+                    )
+                  );
+                  api.getThreads().then(setThreads).catch(() => {});
+                  showToast(res.is_pinned ? "Message pinned" : "Message unpinned");
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : "Could not pin message");
+                }
+              }}
+              onContactUnmask={async (peerUsername, action) => {
+                try {
+                  const res = await api.contactUnmaskAction(peerUsername, action);
+                  const updated = await api.getThreads();
+                  setThreads(updated);
+                  showToast(res?.detail || "Contact privacy updated");
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : "Could not update contact privacy");
+                }
+              }}
               onVotePoll={async (mid, idx) => {
                 const updated = await api.votePoll(mid, idx);
                 setMessages((prev) => prev.map((m) => (m.id === mid ? updated : m)));
@@ -1046,7 +1079,12 @@ export function App() {
         ) : route === "/moderation" && profile?.role === "MODERATOR" ? (
           <ModeratorWorkspace profile={profile} onNavigate={navigate} />
         ) : route === "/quizzes" ? (
-          <QuizzesPage profile={profile} />
+          <QuizzesPage
+            profile={profile}
+            initialQuiz={pendingQuiz}
+            onClearInitialQuiz={() => setPendingQuiz(null)}
+            onToast={showToast}
+          />
         ) : route === "/profile" ? (
           <ProfilePage
             profile={profile}
@@ -1065,6 +1103,11 @@ export function App() {
             activeSessionId={activeChatSessionId}
             prefs={prefs}
             profile={profile}
+            onToast={showToast}
+            onOpenGeneratedQuiz={(quiz) => {
+              setPendingQuiz(quiz);
+              navigate("/quizzes");
+            }}
             onSessionCreated={(publicId) => {
               setActiveChatSessionId(publicId);
               refreshChatSessions();
