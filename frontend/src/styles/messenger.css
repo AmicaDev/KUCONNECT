@@ -3,6 +3,8 @@
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
   width: 100vw;
   overflow: hidden;
   background: var(--bg-page);
@@ -526,7 +528,9 @@ html.dark .msg-thread-row:hover {
 .msg-chat-pane {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   height: 100%;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--bg-chat);
@@ -999,13 +1003,17 @@ html.dark .msg-thread-row:hover {
 /* Modal Backdrop & Dialogs */
 .ku-modal-backdrop {
   position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   inset: 0;
-  z-index: 60;
+  z-index: 1200;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(15, 23, 42, 0.45);
+  background: rgba(15, 23, 42, 0.52);
   backdrop-filter: blur(4px);
 }
 
@@ -1130,7 +1138,7 @@ html.dark .msg-thread-row:hover {
   isolation: isolate;
 }
 
-.ku-chat-bg-host > *:not(.ku-chat-bg-layer):not(.ku-chat-bg-scrim) {
+.ku-chat-bg-host > *:not(.ku-chat-bg-layer):not(.ku-chat-bg-scrim):not(.ku-modal-backdrop) {
   position: relative;
   z-index: 2;
 }

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   BarChart2,
@@ -1016,17 +1017,21 @@ export function ChatWorkspace({
                         setSwipingMsg({ id: m.id, dx: Math.max(-90, Math.min(72, dx)) });
                       }
                     }}
-                    onTouchEnd={() => {
+                    onTouchEnd={(e) => {
                       if (touchStateRef.current.timer) clearTimeout(touchStateRef.current.timer);
                       const wasLockedH = touchStateRef.current.lockedH;
                       const finalDx = swipingMsg.id === m.id ? swipingMsg.dx : 0;
                       setSwipingMsg({ id: null, dx: 0 });
                       touchStateRef.current = { x: 0, y: 0, msgId: null, timer: null, ignored: false, lockedH: false };
                       if (finalDx >= 48) {
+                        e.preventDefault();
+                        e.stopPropagation();
                         navigator.vibrate?.(15);
                         setReplyToMsg(m);
                         setTimeout(() => composerInputRef.current?.focus(), 40);
                       } else if (finalDx <= -75) {
+                        e.preventDefault();
+                        e.stopPropagation();
                         navigator.vibrate?.(20);
                         setDeleteConfirmMsg({ msg: m, isMe });
                       } else if (!wasLockedH) {
@@ -1437,7 +1442,13 @@ export function ChatWorkspace({
 
                             <button
                               type="button"
-                              onClick={() => {
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                              }}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
                                 setMsgActionId(null);
                                 setEmojiPickerMsgId(null);
                                 setDeleteConfirmMsg({ msg: m, isMe });
@@ -1772,45 +1783,64 @@ export function ChatWorkspace({
         </div>
       )}
 
-      {deleteConfirmMsg && (
-        <div className="ku-modal-backdrop" onClick={() => setDeleteConfirmMsg(null)}>
-          <div className="ku-modal-box" style={{ maxWidth: "350px", background: "var(--bg-popover-solid, var(--bg-surface))" }} onClick={(e) => e.stopPropagation()}>
-            <h4 style={{ margin: "0 0 8px" }}>Delete Message?</h4>
-            <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "var(--text-muted)" }}>
-              Choose how you want to remove this message.
-            </p>
-            <div style={{ display: "grid", gap: "8px" }}>
-              <button
-                type="button"
-                onClick={async () => {
-                  const mid = deleteConfirmMsg.msg.id;
-                  setDeleteConfirmMsg(null);
-                  await onDeleteMessage?.(mid, "me");
-                }}
-                className="msg-popover-item danger"
-              >
-                <Trash2 size={14} /> Delete for Me Only
-              </button>
-              {deleteConfirmMsg.isMe && !deleteConfirmMsg.msg.deleted_for_everyone && (
+      {deleteConfirmMsg &&
+        createPortal(
+          <div className="ku-modal-backdrop" onClick={() => setDeleteConfirmMsg(null)}>
+            <div
+              className="ku-modal-box"
+              style={{ maxWidth: "350px", background: "var(--bg-popover-solid, var(--bg-surface))" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h4 style={{ margin: "0 0 8px" }}>Delete Message?</h4>
+              <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "var(--text-muted)" }}>
+                Choose how you want to remove this message.
+              </p>
+              <div style={{ display: "grid", gap: "8px" }}>
                 <button
                   type="button"
-                  onClick={async () => {
+                  onClick={async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     const mid = deleteConfirmMsg.msg.id;
                     setDeleteConfirmMsg(null);
-                    await onDeleteMessage?.(mid, "everyone");
+                    await onDeleteMessage?.(mid, "me");
                   }}
                   className="msg-popover-item danger"
                 >
-                  <Trash2 size={14} /> Delete for Everyone
+                  <Trash2 size={14} /> Delete for Me Only
                 </button>
-              )}
-              <button type="button" onClick={() => setDeleteConfirmMsg(null)} className="ku-nav-pill" style={{ justifyContent: "center" }}>
-                Cancel
-              </button>
+                {deleteConfirmMsg.isMe && !deleteConfirmMsg.msg.deleted_for_everyone && (
+                  <button
+                    type="button"
+                    onClick={async (e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const mid = deleteConfirmMsg.msg.id;
+                      setDeleteConfirmMsg(null);
+                      await onDeleteMessage?.(mid, "everyone");
+                    }}
+                    className="msg-popover-item danger"
+                  >
+                    <Trash2 size={14} /> Delete for Everyone
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDeleteConfirmMsg(null);
+                  }}
+                  className="ku-nav-pill"
+                  style={{ justifyContent: "center" }}
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       <CameraCaptureModal
         open={cameraOpen}
@@ -1820,95 +1850,101 @@ export function ChatWorkspace({
         }}
       />
 
-      {showPollModal && (
-        <div className="ku-modal-backdrop">
-          <form onSubmit={handleCreatePoll} className="ku-modal-box">
-            <h3 style={{ margin: "0 0 12px" }}>Create Study Poll</h3>
-            <input
-              type="text"
-              required
-              value={pollQuestion}
-              onChange={(e) => setPollQuestion(e.target.value)}
-              placeholder="Ask a question..."
-              style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "10px", background: "var(--bg-input)" }}
-            />
-            {pollOptions.map((opt, idx) => (
+      {showPollModal &&
+        createPortal(
+          <div className="ku-modal-backdrop" onClick={() => setShowPollModal(false)}>
+            <form onSubmit={handleCreatePoll} className="ku-modal-box" onClick={(e) => e.stopPropagation()}>
+              <h3 style={{ margin: "0 0 12px" }}>Create Study Poll</h3>
               <input
-                key={idx}
                 type="text"
-                required={idx < 2}
-                value={opt}
-                onChange={(e) => {
-                  const next = [...pollOptions];
-                  next[idx] = e.target.value;
-                  setPollOptions(next);
-                }}
-                placeholder={`Option ${idx + 1}`}
+                required
+                value={pollQuestion}
+                onChange={(e) => setPollQuestion(e.target.value)}
+                placeholder="Ask a question..."
+                style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "10px", background: "var(--bg-input)" }}
+              />
+              {pollOptions.map((opt, idx) => (
+                <input
+                  key={idx}
+                  type="text"
+                  required={idx < 2}
+                  value={opt}
+                  onChange={(e) => {
+                    const next = [...pollOptions];
+                    next[idx] = e.target.value;
+                    setPollOptions(next);
+                  }}
+                  placeholder={`Option ${idx + 1}`}
+                  style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "8px", background: "var(--bg-input)" }}
+                />
+              ))}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "10px" }}>
+                <button type="button" onClick={() => setShowPollModal(false)} className="ku-nav-pill">Cancel</button>
+                <button type="submit" className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Send Poll</button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
+      {showInviteModal &&
+        createPortal(
+          <div className="ku-modal-backdrop" onClick={() => setShowInviteModal(false)}>
+            <form onSubmit={handleCreateInvite} className="ku-modal-box" onClick={(e) => e.stopPropagation()}>
+              <h3 style={{ margin: "0 0 12px" }}>Study Session Invite</h3>
+              <input
+                type="text"
+                required
+                value={inviteTitle}
+                onChange={(e) => setInviteTitle(e.target.value)}
+                placeholder="Session topic"
                 style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "8px", background: "var(--bg-input)" }}
               />
-            ))}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "10px" }}>
-              <button type="button" onClick={() => setShowPollModal(false)} className="ku-nav-pill">Cancel</button>
-              <button type="submit" className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Send Poll</button>
-            </div>
-          </form>
-        </div>
-      )}
+              <input
+                type="datetime-local"
+                value={inviteDate}
+                onChange={(e) => setInviteDate(e.target.value)}
+                style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "8px", background: "var(--bg-input)" }}
+              />
+              <input
+                type="text"
+                value={inviteLocation}
+                onChange={(e) => setInviteLocation(e.target.value)}
+                placeholder="Location or Audio Room"
+                style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "10px", background: "var(--bg-input)" }}
+              />
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button type="button" onClick={() => setShowInviteModal(false)} className="ku-nav-pill">Cancel</button>
+                <button type="submit" className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Send Invite</button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
 
-      {showInviteModal && (
-        <div className="ku-modal-backdrop">
-          <form onSubmit={handleCreateInvite} className="ku-modal-box">
-            <h3 style={{ margin: "0 0 12px" }}>Study Session Invite</h3>
-            <input
-              type="text"
-              required
-              value={inviteTitle}
-              onChange={(e) => setInviteTitle(e.target.value)}
-              placeholder="Session topic"
-              style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "8px", background: "var(--bg-input)" }}
-            />
-            <input
-              type="datetime-local"
-              value={inviteDate}
-              onChange={(e) => setInviteDate(e.target.value)}
-              style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "8px", background: "var(--bg-input)" }}
-            />
-            <input
-              type="text"
-              value={inviteLocation}
-              onChange={(e) => setInviteLocation(e.target.value)}
-              placeholder="Location or Audio Room"
-              style={{ width: "100%", padding: "9px 12px", borderRadius: "10px", border: "1px solid var(--border-color)", marginBottom: "10px", background: "var(--bg-input)" }}
-            />
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
-              <button type="button" onClick={() => setShowInviteModal(false)} className="ku-nav-pill">Cancel</button>
-              <button type="submit" className="ku-btn-primary" style={{ background: "var(--brand-blue)" }}>Send Invite</button>
+      {lightboxUrl &&
+        createPortal(
+          <div
+            onClick={() => setLightboxUrl(null)}
+            className="ku-modal-backdrop"
+            style={{ background: "rgba(0,0,0,0.85)", flexDirection: "column", gap: "12px" }}
+          >
+            <img src={lightboxUrl} alt="Preview" style={{ maxHeight: "82vh", maxWidth: "90vw", borderRadius: "14px" }} />
+            <div style={{ display: "flex", gap: "10px" }} onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => downloadImageWithLogo(lightboxUrl, lightboxName)}
+                className="ku-btn-primary"
+              >
+                <Download size={15} /> Download Image
+              </button>
+              <button type="button" onClick={() => setLightboxUrl(null)} className="ku-nav-pill" style={{ background: "#fff", color: "#0f172a" }}>
+                Close
+              </button>
             </div>
-          </form>
-        </div>
-      )}
-
-      {lightboxUrl && (
-        <div
-          onClick={() => setLightboxUrl(null)}
-          className="ku-modal-backdrop"
-          style={{ background: "rgba(0,0,0,0.85)", flexDirection: "column", gap: "12px" }}
-        >
-          <img src={lightboxUrl} alt="Preview" style={{ maxHeight: "82vh", maxWidth: "90vw", borderRadius: "14px" }} />
-          <div style={{ display: "flex", gap: "10px" }} onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => downloadImageWithLogo(lightboxUrl, lightboxName)}
-              className="ku-btn-primary"
-            >
-              <Download size={15} /> Download Image
-            </button>
-            <button type="button" onClick={() => setLightboxUrl(null)} className="ku-nav-pill" style={{ background: "#fff", color: "#0f172a" }}>
-              Close
-            </button>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </main>
   );
 }
