@@ -46,16 +46,24 @@ export function HomePage({ authenticated, user, onNavigate }) {
         : slides[0]
       : null;
   const heroBg = activeSlide?.url || "/images/hackathon.jpg";
+  const slideLayers = slides.length > 0 ? (appearance.hero_slideshow_enabled ? slides : [slides[0]]) : [{ id: "default", url: "/images/hackathon.jpg" }];
+  const activeLayerIdx = appearance.hero_slideshow_enabled && slides.length > 0 ? slideIdx % slides.length : 0;
 
   return (
     <div id="top" className="home-page">
       {/* Hero Section */}
-      <section
-        className="home-hero-wrap"
-        style={{
-          backgroundImage: `linear-gradient(180deg, rgba(9, 14, 20, 0.72) 0%, rgba(9, 14, 20, 0.56) 48%, rgba(9, 14, 20, 0.88) 100%), url("${heroBg}")`,
-        }}
-      >
+      <section className="home-hero-wrap" data-active-bg={heroBg}>
+        {/* Layered slideshow: gentle shadow cross-fade between slides */}
+        <div className="home-hero-slides" aria-hidden="true">
+          {slideLayers.map((s, idx) => (
+            <div
+              key={s.id || idx}
+              className={`home-hero-slide ${idx === activeLayerIdx ? "active" : ""}`}
+              style={{ backgroundImage: `url("${s.url}")` }}
+            />
+          ))}
+          <div className="home-hero-slide-shade" />
+        </div>
         {/* Top Glassmorphic Navbar */}
         <header className="home-navbar">
           <a href="#top" className="home-brand">

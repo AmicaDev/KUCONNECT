@@ -52,6 +52,7 @@ import { ProfilePage } from "./pages/ProfilePage";
 import { QuizzesPage } from "./pages/QuizzesPage";
 import { StaffWorkspace } from "./pages/StaffWorkspace";
 import { playChime, speakText } from "./utils/audio";
+import { readBootCache, writeBootCache } from "./utils/pageControls";
 
 function getDefaultHomeRoute(role) {
   if (role === "DEVELOPER") return "/developer";
@@ -61,11 +62,26 @@ function getDefaultHomeRoute(role) {
 }
 
 export function App() {
+  // Soft refresh / normal reload: boot instantly from cached auth state (no logo splash)
+  // while the session is re-verified in the background. Hard reload clears the cache.
+  const [bootCache] = useState(() => readBootCache());
   const [route, setRoute] = useState(() => window.location.pathname || "/");
-  const [authChecked, setAuthChecked] = useState(false);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [profile, setProfile] = useState(null);
-  const [prefs, setPrefs] = useState(DEFAULT_PREFS);
+  const [authChecked, setAuthChecked] = useState(() => Boolean(bootCache?.checked));
+  const [authenticated, setAuthenticated] = useState(() => Boolean(bootCache?.authenticated));
+  const [profile, setProfile] = useState(() => bootCache?.profile || null);
+  const [prefs, setPrefs] = useState(() => ({
+    ...DEFAULT_PREFS,
+    ...(bootCache?.profile?.preferences || {}),
+  }));
+
+  useEffect(() => {
+    if (!authChecked) return;
+    writeBootCache({
+      checked: true,
+      authenticated: Boolean(authenticated),
+      profile: authenticated ? profile : null,
+    });
+  }, [authChecked, authenticated, profile]);
 
   // Messenger state
   const [threads, setThreads] = useState([]);

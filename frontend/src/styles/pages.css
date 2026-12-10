@@ -12,17 +12,97 @@
   flex-direction: column;
   justify-content: space-between;
   padding: 20px 24px 28px;
-  background-image: linear-gradient(
-      180deg,
-      rgba(9, 14, 20, 0.72) 0%,
-      rgba(9, 14, 20, 0.56) 48%,
-      rgba(9, 14, 20, 0.88) 100%
-    ),
-    url("/images/hackathon.jpg");
+  background: #05080c;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* Hero content sits above the slide layers */
+.home-hero-wrap > *:not(.home-hero-slides) {
+  position: relative;
+  z-index: 2;
+}
+
+/* ---- Gentle shadow cross-fade slideshow ---- */
+.home-hero-slides {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.home-hero-slide {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
   background-size: cover;
   background-position: center;
-  overflow: hidden;
-  transition: background-image 0.6s ease;
+  opacity: 0;
+  transform: scale(1.045);
+  filter: brightness(0.28) blur(2px) saturate(0.85);
+  box-shadow: inset 0 0 240px 90px rgba(0, 0, 0, 0.9);
+  transition:
+    opacity 1.8s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 2.2s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 7s ease-out;
+  will-change: opacity, filter, transform;
+}
+
+.home-hero-slide.active {
+  opacity: 1;
+  z-index: 1;
+  transform: scale(1);
+  filter: brightness(1) blur(0px) saturate(1);
+}
+
+/* Readability gradient + soft vignette shadow over every slide */
+.home-hero-slide-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: linear-gradient(
+    180deg,
+    rgba(9, 14, 20, 0.72) 0%,
+    rgba(9, 14, 20, 0.56) 48%,
+    rgba(9, 14, 20, 0.88) 100%
+  );
+  box-shadow: inset 0 0 160px 40px rgba(0, 0, 0, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-hero-slide {
+    transition: opacity 0.8s ease;
+    transform: none;
+    filter: none;
+  }
+}
+
+/* ---- Soft refresh progress bar (no full reload) ---- */
+.ku-soft-refresh-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 3px;
+  width: 100%;
+  z-index: 99999;
+  background: linear-gradient(90deg, transparent, var(--brand-emerald, #10b981), transparent);
+  background-size: 50% 100%;
+  background-repeat: no-repeat;
+  animation: ku-soft-refresh-slide 0.9s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes ku-soft-refresh-slide {
+  0% { background-position: -50% 0; }
+  100% { background-position: 150% 0; }
+}
+
+/* ---- Zoom blocking: no double-tap zoom, no pull-to-zoom ---- */
+html,
+body {
+  touch-action: pan-x pan-y;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 .home-slide-dots {
