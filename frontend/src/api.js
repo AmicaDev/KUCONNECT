@@ -192,6 +192,8 @@ export const api = {
     request(`/api/v1/auth/users/${q ? `?q=${encodeURIComponent(q)}` : ""}`),
   updateAdminUser: (id, payload) =>
     request(`/api/v1/auth/users/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteAdminUser: (id) =>
+    request(`/api/v1/auth/users/${id}/`, { method: "DELETE" }),
   adminGetOverview: () => request("/api/v1/messages/admin/activity-overview/"),
   adminGetThreads: (type = "all", q = "") =>
     request(`/api/v1/messages/admin/threads/?type=${encodeURIComponent(type)}&q=${encodeURIComponent(q)}`),

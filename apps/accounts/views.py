@@ -308,9 +308,9 @@ class GuestSessionView(_PublicAuthView):
 
 
 class UserManagementViewSet(viewsets.ModelViewSet):
-    """Admin management of user accounts and roles."""
+    """Admin management of user accounts, roles, suspension notifications, and deletion."""
 
-    http_method_names = ["get", "patch", "head", "options"]
+    http_method_names = ["get", "patch", "delete", "head", "options"]
     serializer_class = UserManageSerializer
     queryset = User.objects.select_related("student_profile").all().order_by("-date_joined")
 
@@ -335,7 +335,8 @@ class UserManagementViewSet(viewsets.ModelViewSet):
                 Q(first_name__icontains=term) |
                 Q(last_name__icontains=term) |
                 Q(student_profile__university__icontains=term) |
-                Q(student_profile__department__icontains=term)
+                Q(student_profile__department__icontains=term) |
+                Q(student_profile__programme__icontains=term)
             )
         return qs
 
@@ -352,19 +353,51 @@ class UserManagementViewSet(viewsets.ModelViewSet):
         user = serializer.save()
 
         if "role" in serializer.validated_data:
-            user.is_staff = user.role in (User.Role.SUPERADMIN, User.Role.ADMIN, User.Role.STAFF, User.Role.KNOWLEDGE_ADMIN)
+            user.is_staff = user.role in (
+                User.Role.SUPERADMIN,
+                User.Role.DEVELOPER,
+                User.Role.ADMIN,
+                User.Role.STAFF,
+                User.Role.KNOWLEDGE_ADMIN,
+                User.Role.MODERATOR,
+            )
             user.is_superuser = (user.role == User.Role.SUPERADMIN)
             user.save(update_fields=["is_staff", "is_superuser"])
 
+        suspend_reason = (self.request.data.get("suspend_reason") or "").strip()
+        resume_period = (self.request.data.get("resume_period") or "").strip()
+        if old_active and not user.is_active:
+            from apps.notifications.models import Notification
+
+            reason_txt = suspend_reason or "Policy review by Kampala University Administration."
+            resume_txt = f" Expected resume period: {resume_period}." if resume_period else ""
+            Notification.objects.create(
+                recipient=user,
+                category=Notification.Category.SYSTEM,
+                title="Account Suspended Notice",
+                message=f"Your KU Connect account was suspended. Reason: {reason_txt}.{resume_txt}",
+            )
+
         audit.record(
-            "user.role_change" if old_role != user.role else "user.update",
+            "user.role_change" if old_role != user.role else ("user.suspended" if old_active and not user.is_active else "user.update"),
             actor=self.request.user,
             obj=user,
             previous={"role": old_role, "is_active": old_active},
-            new={"role": user.role, "is_active": user.is_active},
-            reason=f"Updated by {self.request.user.username}",
+            new={"role": user.role, "is_active": user.is_active, "suspend_reason": suspend_reason, "resume_period": resume_period},
+            reason=suspend_reason or f"Updated by {self.request.user.username}",
             request=self.request,
         )
+
+    def destroy(self, request, *args, **kwargs):
+        target = self.get_object()
+        if target.id == request.user.id:
+            return Response({"success": False, "message": "You cannot delete your own admin account here."}, status=400)
+        if target.role == User.Role.SUPERADMIN and request.user.role != User.Role.SUPERADMIN:
+            raise PermissionDenied("Only a Superadmin can delete a Superadmin account.")
+        uname = target.username
+        audit.record("user.deleted_by_admin", actor=request.user, previous={"id": target.id, "username": uname, "role": target.role}, request=request)
+        target.delete()
+        return ok({"deleted_username": uname}, f"User @{uname} permanently deleted")
 
 
 class AuditLogListView(generics.ListAPIView):

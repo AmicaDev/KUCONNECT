@@ -1700,6 +1700,95 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertIn(qz.status_code, (200, 201))
         self.assertIn("answer key", qz.json()["data"]["assistant_message"]["content"].lower())
 
+    def test_admin_user_details_roles_suspend_notify_and_delete(self):
+        """Admin sees full user details, exact DEVELOPER role, suspends with notification, and deletes accounts."""
+        from apps.accounts.models import Friendship, StudentProfile
+        from apps.messaging.models import MessageThread
+        from apps.notifications.models import Notification
+
+        admin_u = User.objects.create_user(
+            username="admin_mgmt_tester",
+            email="adminmgmt@ku.ac.ug",
+            password="Password123!",
+            role=User.Role.ADMIN,
+            is_staff=True,
+        )
+        dev_u = User.objects.create_user(
+            username="dev_role_check",
+            email="devrole@ku.ac.ug",
+            password="Password123!",
+            role=User.Role.DEVELOPER,
+            is_staff=True,
+        )
+        target_u = User.objects.create_user(
+            username="student_detail_target",
+            email="detailtarget@ku.ac.ug",
+            password="Password123!",
+            first_name="Sarah",
+            last_name="Namono",
+            role=User.Role.STUDENT,
+        )
+        prof, _ = StudentProfile.objects.get_or_create(user=target_u)
+        prof.university = "Kampala University"
+        prof.campus = "Ggaba"
+        prof.programme = "BSc Computer Science"
+        prof.department = "Computer Science and Information Technology"
+        prof.year_of_study = 3
+        prof.semester = 1
+        prof.bio = "Final year CS student"
+        prof.save()
+
+        Friendship.objects.create(requester=target_u, addressee=self.alice, status="ACCEPTED")
+        grp = MessageThread.objects.create(
+            title="BCS Year 3 Study Group",
+            thread_type="GROUP",
+            created_by=target_u,
+        )
+        grp.participants.add(target_u, self.alice)
+
+        self.client.force_authenticate(user=admin_u)
+        res = self.client.get("/api/v1/auth/users/")
+        self.assertEqual(res.status_code, 200)
+        payload = res.json()["data"]
+        rows = payload["results"] if isinstance(payload, dict) and "results" in payload else payload
+
+        dev_row = next(r for r in rows if r["username"] == "dev_role_check")
+        self.assertEqual(dev_row["role"], "DEVELOPER")
+
+        target_row = next(r for r in rows if r["username"] == "student_detail_target")
+        self.assertEqual(target_row["programme"], "BSc Computer Science")
+        self.assertEqual(target_row["campus"], "Ggaba")
+        self.assertEqual(target_row["year_of_study"], 3)
+        self.assertEqual(target_row["friends_count"], 1)
+        self.assertTrue(any(g["title"] == "BCS Year 3 Study Group" for g in target_row["groups"]))
+
+        # Suspend with reason & resume period -> Notification sent
+        susp = self.client.patch(
+            f"/api/v1/auth/users/{target_u.id}/",
+            {
+                "is_active": False,
+                "suspend_reason": "Spamming course announcements",
+                "resume_period": "7 days",
+            },
+            format="json",
+        )
+        self.assertEqual(susp.status_code, 200)
+        self.assertFalse(susp.json()["data"]["is_active"])
+        notif = Notification.objects.filter(recipient=target_u, title="Account Suspended Notice").first()
+        self.assertIsNotNone(notif)
+        self.assertIn("Spamming course announcements", notif.message)
+        self.assertIn("7 days", notif.message)
+
+        # Admin cannot delete self
+        self_del = self.client.delete(f"/api/v1/auth/users/{admin_u.id}/")
+        self.assertEqual(self_del.status_code, 400)
+
+        # Admin deletes target user
+        del_r = self.client.delete(f"/api/v1/auth/users/{target_u.id}/")
+        self.assertEqual(del_r.status_code, 200)
+        self.assertFalse(User.objects.filter(id=target_u.id).exists())
+
+
 
 
 

@@ -139,6 +139,15 @@ class UserManageSerializer(serializers.ModelSerializer):
     university = serializers.SerializerMethodField()
     department = serializers.SerializerMethodField()
     campus = serializers.SerializerMethodField()
+    programme = serializers.SerializerMethodField()
+    faculty = serializers.SerializerMethodField()
+    year_of_study = serializers.SerializerMethodField()
+    semester = serializers.SerializerMethodField()
+    bio = serializers.SerializerMethodField()
+    avatar_url = serializers.SerializerMethodField()
+    avatar_color = serializers.SerializerMethodField()
+    friends_count = serializers.SerializerMethodField()
+    groups = serializers.SerializerMethodField()
     availability_status = serializers.SerializerMethodField()
     is_online = serializers.SerializerMethodField()
     last_seen = serializers.SerializerMethodField()
@@ -150,11 +159,15 @@ class UserManageSerializer(serializers.ModelSerializer):
             "id", "username", "email", "first_name", "last_name", "display_name",
             "role", "is_active", "email_verified", "date_joined", "last_login",
             "registration_type", "institution_type", "university", "department", "campus",
+            "programme", "faculty", "year_of_study", "semester", "bio",
+            "avatar_url", "avatar_color", "friends_count", "groups",
             "availability_status", "is_online", "last_seen", "muted_until",
         )
         read_only_fields = (
             "id", "username", "email", "date_joined", "last_login", "display_name",
             "registration_type", "institution_type", "university", "department", "campus",
+            "programme", "faculty", "year_of_study", "semester", "bio",
+            "avatar_url", "avatar_color", "friends_count", "groups",
             "availability_status", "is_online", "last_seen", "muted_until",
         )
 
@@ -181,6 +194,49 @@ class UserManageSerializer(serializers.ModelSerializer):
     def get_campus(self, obj) -> str:
         prof = getattr(obj, "student_profile", None)
         return prof.campus if prof else ""
+
+    def get_programme(self, obj) -> str:
+        prof = getattr(obj, "student_profile", None)
+        return prof.programme if prof else ""
+
+    def get_faculty(self, obj) -> str:
+        prof = getattr(obj, "student_profile", None)
+        return prof.faculty if prof else ""
+
+    def get_year_of_study(self, obj):
+        prof = getattr(obj, "student_profile", None)
+        return prof.year_of_study if prof else None
+
+    def get_semester(self, obj):
+        prof = getattr(obj, "student_profile", None)
+        return prof.semester if prof else None
+
+    def get_bio(self, obj) -> str:
+        prof = getattr(obj, "student_profile", None)
+        return prof.bio if prof else ""
+
+    def get_avatar_url(self, obj) -> str:
+        prof = getattr(obj, "student_profile", None)
+        return prof.avatar.url if (prof and prof.avatar) else ""
+
+    def get_avatar_color(self, obj) -> str:
+        prof = getattr(obj, "student_profile", None)
+        return prof.avatar_color if prof else "#4b6bfb"
+
+    def get_friends_count(self, obj) -> int:
+        from django.db.models import Q
+        from .models import Friendship
+
+        return Friendship.objects.filter(
+            Q(requester=obj) | Q(addressee=obj),
+            status="ACCEPTED",
+        ).count()
+
+    def get_groups(self, obj) -> list[dict]:
+        return [
+            {"id": t.id, "title": t.title or "Study Group", "thread_type": t.thread_type}
+            for t in obj.message_threads.filter(thread_type__in=["GROUP", "CAMPUS_CHANNEL"], is_deleted=False)[:25]
+        ]
 
     def get_availability_status(self, obj) -> str:
         prof = getattr(obj, "student_profile", None)

@@ -6,9 +6,11 @@ import {
   BookOpen,
   Bot,
   Building2,
+  Camera,
   DatabaseBackup,
   Eye,
   Image as ImageIcon,
+  KeyRound,
   LogOut,
   Menu,
   MessageSquare,
@@ -20,6 +22,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  User,
   UserPlus,
   Users,
   X,
@@ -34,13 +37,15 @@ const ALL_ROLES = [
   "STAFF",
   "MODERATOR",
   "KNOWLEDGE_ADMIN",
+  "DEVELOPER",
   "ADMIN",
   "SUPERADMIN",
+  "GUEST",
 ];
 
 const CAMPUSES = ["Kampala University", "Ggaba", "Luwero", "Jinja", "Masaka", "Mutundwe"];
 
-export function AdminDashboard({ profile, onLogoutConfirmed }) {
+export function AdminDashboard({ profile, onProfileUpdated, onLogoutConfirmed }) {
   const [tab, setTab] = useState("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -60,6 +65,26 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
   const [newRole, setNewRole] = useState("STUDENT");
   const [newInstType, setNewInstType] = useState("UNIVERSITY");
   const [creatingUser, setCreatingUser] = useState(false);
+
+  // User Details, Suspend & Delete Modals
+  const [selectedUserDetail, setSelectedUserDetail] = useState(null);
+  const [suspendTarget, setSuspendTarget] = useState(null);
+  const [suspendReason, setSuspendReason] = useState("");
+  const [suspendResumePeriod, setSuspendResumePeriod] = useState("");
+  const [suspendingUser, setSuspendingUser] = useState(false);
+  const [deleteUserTarget, setDeleteUserTarget] = useState(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+
+  // Admin Profile Settings (No Email Edit)
+  const [adminFirst, setAdminFirst] = useState(profile?.first_name || "");
+  const [adminLast, setAdminLast] = useState(profile?.last_name || "");
+  const [adminBio, setAdminBio] = useState(profile?.bio || "");
+  const [adminUsernameInput, setAdminUsernameInput] = useState(profile?.username || "");
+  const [adminCurPwd, setAdminCurPwd] = useState("");
+  const [adminNewPwd, setAdminNewPwd] = useState("");
+  const [adminConfirmPwd, setAdminConfirmPwd] = useState("");
+  const [savingAdminProfile, setSavingAdminProfile] = useState(false);
+  const [uploadingAdminAvatar, setUploadingAdminAvatar] = useState(false);
 
   // Site Appearance (6-Image Home Slideshow) & Retention Policy
   const [siteAppearance, setSiteAppearance] = useState({
@@ -147,7 +172,7 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
 
   const loadTabData = async (currentTab = tab) => {
     try {
-      if (currentTab === "overview") {
+      if (currentTab === "overview" || currentTab === "activities") {
         setOverview(await api.adminGetOverview());
       } else if (currentTab === "users") {
         const res = await api.getAdminUsers(userQuery);
@@ -198,6 +223,13 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
   useEffect(() => {
     loadTabData(tab);
   }, [tab]);
+
+  useEffect(() => {
+    setAdminFirst(profile?.first_name || "");
+    setAdminLast(profile?.last_name || "");
+    setAdminBio(profile?.bio || "");
+    setAdminUsernameInput(profile?.username || "");
+  }, [profile]);
 
   const handleCreateDept = async (e) => {
     e.preventDefault();
@@ -283,8 +315,9 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
   };
 
   const navItems = [
-    { id: "overview", label: "Overview & Activities", icon: <Activity size={16} /> },
-    { id: "users", label: "Manage Users", icon: <Shield size={16} /> },
+    { id: "overview", label: "Overview", icon: <Shield size={16} /> },
+    { id: "activities", label: "Recent Activities", icon: <Activity size={16} /> },
+    { id: "users", label: "Manage Users", icon: <Users size={16} /> },
     { id: "academic", label: "Departments & Quizzes", icon: <BookOpen size={16} /> },
     { id: "quiz_activity", label: "Quiz Activity Monitor", icon: <Sparkles size={16} /> },
     { id: "notifications", label: "Notifications & Alerts", icon: <Bell size={16} /> },
@@ -294,6 +327,7 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
     { id: "recycle", label: "Recycle Bin", icon: <Trash2 size={16} /> },
     { id: "site_config", label: "Home Slides & Retention", icon: <ImageIcon size={16} /> },
     { id: "escalations", label: "Moderator Escalations", icon: <AlertTriangle size={16} /> },
+    { id: "admin_profile", label: "Admin Profile & Settings", icon: <User size={16} /> },
   ];
 
   return (
@@ -381,45 +415,59 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
                 ))}
               </div>
 
-              <div className="admin-two-col">
-                <div className="ku-card">
-                  <h3 style={{ margin: "0 0 12px", fontSize: "15px" }}>Currently Online Users ({overview.online_users_list.length})</h3>
-                  {overview.online_users_list.length === 0 ? (
-                    <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>No users currently active.</p>
-                  ) : (
-                    overview.online_users_list.map((u) => (
-                      <div key={u.id} className="msg-contact-row">
-                        <div>
-                          <div style={{ fontWeight: 700, fontSize: "13px" }}>
-                            <span style={{ display: "inline-block", width: "8px", height: "8px", borderRadius: "50%", background: "#10b981", marginRight: "6px" }} />
-                            {u.display_name} <span style={{ color: "var(--text-muted)", fontWeight: 500 }}>({u.role})</span>
-                          </div>
-                          <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-                            @{u.username} {u.university ? `· ${u.university}` : ""} {u.department ? `· ${u.department}` : ""}
-                          </div>
+              <div className="ku-card">
+                <h3 style={{ margin: "0 0 12px", fontSize: "15px" }}>Currently Online Users ({overview.online_users_list.length})</h3>
+                {overview.online_users_list.length === 0 ? (
+                  <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>No users currently active.</p>
+                ) : (
+                  overview.online_users_list.map((u) => (
+                    <div key={u.id} className="msg-contact-row">
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: "13px" }}>
+                          <span style={{ display: "inline-block", width: "8px", height: "8px", borderRadius: "50%", background: "#10b981", marginRight: "6px" }} />
+                          {u.display_name} <span style={{ color: "var(--text-muted)", fontWeight: 500 }}>({u.role})</span>
+                        </div>
+                        <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                          @{u.username} {u.university ? `· ${u.university}` : ""} {u.department ? `· ${u.department}` : ""}
                         </div>
                       </div>
-                    ))
-                  )}
-                </div>
-
-                <div className="ku-card">
-                  <h3 style={{ margin: "0 0 12px", fontSize: "15px" }}>Recent User &amp; System Activities</h3>
-                  <div style={{ maxHeight: "360px", overflowY: "auto" }}>
-                    {overview.recent_activities.map((a) => (
-                      <div key={a.id} className="msg-contact-row">
-                        <div>
-                          <div style={{ fontWeight: 700, fontSize: "12.5px" }}>{a.action}</div>
-                          <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-                            By {a.actor_name} (@{a.actor_username}) · {new Date(a.created_at).toLocaleString()}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                    </div>
+                  ))
+                )}
               </div>
             </>
+          )}
+
+          {tab === "activities" && overview && (
+            <div className="ku-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: "16px" }}>Recent User &amp; System Activities</h2>
+                  <p style={{ margin: "4px 0 0", fontSize: "12.5px", color: "var(--text-muted)" }}>
+                    Audit trail of logins, role updates, suspensions, deletions, and system events.
+                  </p>
+                </div>
+                <span style={{ fontSize: "12px", color: "var(--text-muted)", fontWeight: 600 }}>
+                  {(overview.recent_activities || []).length} events
+                </span>
+              </div>
+              {(overview.recent_activities || []).length === 0 ? (
+                <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>No recent activities recorded.</p>
+              ) : (
+                <div style={{ display: "grid", gap: "6px" }}>
+                  {overview.recent_activities.map((a) => (
+                    <div key={a.id} className="msg-contact-row">
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: "13px" }}>{a.action}</div>
+                        <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                          By {a.actor_name} (@{a.actor_username}) · {new Date(a.created_at).toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {tab === "users" && (
@@ -536,73 +584,142 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
                   <thead>
                     <tr>
                       <th>User</th>
-                      <th>University / Dept</th>
+                      <th>Campus / Dept / Year</th>
+                      <th>Friends &amp; Groups</th>
                       <th>Presence</th>
                       <th>Role</th>
-                      <th>Status</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {users.map((u) => (
-                      <tr key={u.id}>
-                        <td>
-                          <div style={{ fontWeight: 700 }}>{u.display_name}</div>
-                          <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>@{u.username} · {u.email}</div>
-                        </td>
-                        <td>
-                          <div style={{ fontSize: "12.5px" }}>{u.university || "—"}</div>
-                          <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>{u.department || "—"}</div>
-                        </td>
-                        <td>
-                          <span style={{ fontSize: "12px", fontWeight: 700, color: u.is_online ? "#10b981" : "var(--text-muted)" }}>
-                            {u.is_online ? "Online" : "Offline"}
-                          </span>
-                        </td>
-                        <td>
-                          <select
-                            value={u.role}
-                            onChange={async (e) => {
-                              try {
-                                const updated = await api.updateAdminUser(u.id, { role: e.target.value });
-                                setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
-                                showToast("Role updated");
-                              } catch (err) {
-                                showToast(err.message);
-                              }
-                            }}
-                            style={{ padding: "5px 8px", borderRadius: "8px", border: "1px solid var(--border-color)", background: "var(--bg-input)" }}
-                          >
-                            {ALL_ROLES.map((r) => (
-                              <option key={r} value={r}>{r}</option>
-                            ))}
-                          </select>
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const updated = await api.updateAdminUser(u.id, { is_active: !u.is_active });
-                                setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
-                              } catch (err) {
-                                showToast(err.message);
-                              }
-                            }}
-                            style={{
-                              padding: "5px 10px",
-                              borderRadius: "8px",
-                              border: "none",
-                              fontSize: "12px",
-                              fontWeight: 700,
-                              background: u.is_active ? "rgba(16,185,129,0.15)" : "rgba(220,38,38,0.15)",
-                              color: u.is_active ? "#059669" : "#dc2626",
-                            }}
-                          >
-                            {u.is_active ? "Active" : "Suspended"}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {users.map((u) => {
+                      const roleOptions = ALL_ROLES.includes(u.role) ? ALL_ROLES : [u.role, ...ALL_ROLES];
+                      return (
+                        <tr key={u.id}>
+                          <td>
+                            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                              {u.avatar_url ? (
+                                <img
+                                  src={u.avatar_url}
+                                  alt={u.display_name}
+                                  style={{ width: "36px", height: "36px", borderRadius: "50%", objectFit: "cover", flexShrink: 0 }}
+                                />
+                              ) : (
+                                <div
+                                  style={{
+                                    width: "36px",
+                                    height: "36px",
+                                    borderRadius: "50%",
+                                    background: u.avatar_color || "#4b6bfb",
+                                    color: "#fff",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    fontWeight: 700,
+                                    fontSize: "13px",
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {(u.display_name || u.username || "U").slice(0, 2).toUpperCase()}
+                                </div>
+                              )}
+                              <div>
+                                <div style={{ fontWeight: 700 }}>{u.display_name}</div>
+                                <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>@{u.username} · {u.email}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ fontSize: "12.5px", fontWeight: 600 }}>
+                              {u.campus || u.university || "—"}
+                            </div>
+                            <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                              {u.programme || u.department || "—"}{u.year_of_study ? ` · Yr ${u.year_of_study}` : ""}
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ fontSize: "12px", fontWeight: 600 }}>{u.friends_count ?? 0} friends</div>
+                            <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>{(u.groups || []).length} groups</div>
+                          </td>
+                          <td>
+                            <span style={{ fontSize: "12px", fontWeight: 700, color: u.is_online ? "#10b981" : "var(--text-muted)" }}>
+                              {u.is_online ? "Online" : "Offline"}
+                            </span>
+                          </td>
+                          <td>
+                            <select
+                              value={u.role}
+                              onChange={async (e) => {
+                                try {
+                                  const updated = await api.updateAdminUser(u.id, { role: e.target.value });
+                                  setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
+                                  showToast(`Role updated to ${updated.role}`);
+                                } catch (err) {
+                                  showToast(err.message);
+                                }
+                              }}
+                              style={{ padding: "5px 8px", borderRadius: "8px", border: "1px solid var(--border-color)", background: "var(--bg-input)", color: "var(--text-main)" }}
+                            >
+                              {roleOptions.map((r) => (
+                                <option key={r} value={r}>{r}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedUserDetail(u)}
+                                className="ku-nav-pill"
+                                style={{ padding: "5px 9px", fontSize: "11.5px", border: "1px solid var(--border-color)" }}
+                                title="View full user details"
+                              >
+                                <Eye size={13} /> Details
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (u.is_active) {
+                                    setSuspendTarget(u);
+                                    setSuspendReason("");
+                                    setSuspendResumePeriod("");
+                                  } else {
+                                    try {
+                                      const updated = await api.updateAdminUser(u.id, { is_active: true });
+                                      setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
+                                      showToast(`Reactivated @${u.username}`);
+                                    } catch (err) {
+                                      showToast(err.message);
+                                    }
+                                  }
+                                }}
+                                style={{
+                                  padding: "5px 10px",
+                                  borderRadius: "8px",
+                                  border: "none",
+                                  fontSize: "11.5px",
+                                  fontWeight: 700,
+                                  cursor: "pointer",
+                                  background: u.is_active ? "rgba(16,185,129,0.15)" : "rgba(220,38,38,0.15)",
+                                  color: u.is_active ? "#059669" : "#dc2626",
+                                }}
+                              >
+                                {u.is_active ? "Active" : "Suspended"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteUserTarget(u)}
+                                className="msg-icon-btn"
+                                style={{ color: "#dc2626", width: "30px", height: "30px" }}
+                                title="Delete user account"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1640,8 +1757,494 @@ export function AdminDashboard({ profile, onLogoutConfirmed }) {
               ))}
             </div>
           )}
+          {tab === "admin_profile" && (
+            <div style={{ display: "grid", gap: "16px", maxWidth: "780px" }}>
+              {/* Profile Picture & Identity */}
+              <div className="ku-borderless-card">
+                <h2 style={{ margin: "0 0 14px", fontSize: "16px", display: "flex", alignItems: "center", gap: "8px" }}>
+                  <Camera size={17} color="#4b6bfb" /> Admin Profile Picture &amp; Bio
+                </h2>
+                <div style={{ display: "flex", alignItems: "center", gap: "16px", marginBottom: "16px", flexWrap: "wrap" }}>
+                  {profile?.avatar_url ? (
+                    <img
+                      src={profile.avatar_url}
+                      alt={profile.display_name}
+                      style={{ width: "74px", height: "74px", borderRadius: "50%", objectFit: "cover" }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: "74px",
+                        height: "74px",
+                        borderRadius: "50%",
+                        background: profile?.avatar_color || "#4b6bfb",
+                        color: "#fff",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: "24px",
+                        fontWeight: 800,
+                      }}
+                    >
+                      {(profile?.display_name || profile?.username || "A").slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div>
+                    <label
+                      className="ku-btn-primary"
+                      style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer" }}
+                    >
+                      <Camera size={14} /> {uploadingAdminAvatar ? "Uploading..." : "Change Profile Picture"}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        style={{ display: "none" }}
+                        disabled={uploadingAdminAvatar}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          setUploadingAdminAvatar(true);
+                          try {
+                            const updated = await api.uploadAvatar(file);
+                            onProfileUpdated?.(updated);
+                            showToast("Profile picture updated");
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : "Could not upload picture");
+                          } finally {
+                            setUploadingAdminAvatar(false);
+                            e.target.value = "";
+                          }
+                        }}
+                      />
+                    </label>
+                    <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "6px" }}>
+                      Role: <strong>{profile?.role}</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setSavingAdminProfile(true);
+                    try {
+                      const updated = await api.updateProfile({
+                        first_name: adminFirst.trim(),
+                        last_name: adminLast.trim(),
+                        bio: adminBio.trim(),
+                      });
+                      onProfileUpdated?.(updated);
+                      showToast("Admin profile updated");
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Could not update profile");
+                    } finally {
+                      setSavingAdminProfile(false);
+                    }
+                  }}
+                  style={{ display: "grid", gap: "10px" }}
+                >
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                    <div>
+                      <label style={{ fontSize: "12px", fontWeight: 600, display: "block", marginBottom: "4px" }}>First Name</label>
+                      <input
+                        className="ku-auth-input"
+                        value={adminFirst}
+                        onChange={(e) => setAdminFirst(e.target.value)}
+                        placeholder="First name"
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: "12px", fontWeight: 600, display: "block", marginBottom: "4px" }}>Last Name</label>
+                      <input
+                        className="ku-auth-input"
+                        value={adminLast}
+                        onChange={(e) => setAdminLast(e.target.value)}
+                        placeholder="Last name"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: "12px", fontWeight: 600, display: "block", marginBottom: "4px" }}>
+                      Email Address (Locked)
+                    </label>
+                    <input
+                      className="ku-auth-input"
+                      value={profile?.email || ""}
+                      disabled
+                      readOnly
+                      style={{ opacity: 0.65, cursor: "not-allowed" }}
+                    />
+                    <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "3px" }}>
+                      Admin email address cannot be modified from profile settings.
+                    </div>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: "12px", fontWeight: 600, display: "block", marginBottom: "4px" }}>Bio</label>
+                    <textarea
+                      rows={3}
+                      className="ku-auth-input"
+                      value={adminBio}
+                      onChange={(e) => setAdminBio(e.target.value)}
+                      placeholder="Write a short bio..."
+                    />
+                  </div>
+                  <div>
+                    <button type="submit" disabled={savingAdminProfile} className="ku-btn-primary">
+                      {savingAdminProfile ? "Saving..." : "Save Profile & Bio"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              {/* Change Username */}
+              <div className="ku-borderless-card">
+                <h2 style={{ margin: "0 0 10px", fontSize: "16px", display: "flex", alignItems: "center", gap: "8px" }}>
+                  <User size={17} color="#4b6bfb" /> Change Username
+                </h2>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!adminUsernameInput.trim()) return;
+                    try {
+                      const res = await api.changeUsername(adminUsernameInput.trim());
+                      const refreshed = await api.getProfile();
+                      onProfileUpdated?.(refreshed);
+                      showToast(`Username changed to @${res?.username || adminUsernameInput.trim()}`);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Could not change username");
+                    }
+                  }}
+                  style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}
+                >
+                  <input
+                    className="ku-auth-input"
+                    value={adminUsernameInput}
+                    onChange={(e) => setAdminUsernameInput(e.target.value)}
+                    placeholder="New username"
+                    style={{ maxWidth: "300px" }}
+                    required
+                  />
+                  <button type="submit" className="ku-btn-primary">
+                    Update Username
+                  </button>
+                </form>
+              </div>
+
+              {/* Change Password */}
+              <div className="ku-borderless-card">
+                <h2 style={{ margin: "0 0 10px", fontSize: "16px", display: "flex", alignItems: "center", gap: "8px" }}>
+                  <KeyRound size={17} color="#4b6bfb" /> Change Password
+                </h2>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!adminCurPwd || !adminNewPwd || adminNewPwd !== adminConfirmPwd) {
+                      showToast("New password and confirmation must match.");
+                      return;
+                    }
+                    try {
+                      await api.changePassword(adminCurPwd, adminNewPwd, adminConfirmPwd);
+                      setAdminCurPwd("");
+                      setAdminNewPwd("");
+                      setAdminConfirmPwd("");
+                      showToast("Password changed successfully");
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Could not change password");
+                    }
+                  }}
+                  style={{ display: "grid", gap: "10px", maxWidth: "420px" }}
+                >
+                  <input
+                    type="password"
+                    className="ku-auth-input"
+                    value={adminCurPwd}
+                    onChange={(e) => setAdminCurPwd(e.target.value)}
+                    placeholder="Current password"
+                    required
+                  />
+                  <input
+                    type="password"
+                    className="ku-auth-input"
+                    value={adminNewPwd}
+                    onChange={(e) => setAdminNewPwd(e.target.value)}
+                    placeholder="New password"
+                    required
+                  />
+                  <input
+                    type="password"
+                    className="ku-auth-input"
+                    value={adminConfirmPwd}
+                    onChange={(e) => setAdminConfirmPwd(e.target.value)}
+                    placeholder="Confirm new password"
+                    required
+                  />
+                  <div>
+                    <button type="submit" className="ku-btn-primary">
+                      Update Password
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Full User Details Modal */}
+      {selectedUserDetail && (
+        <div className="ku-modal-backdrop" onClick={() => setSelectedUserDetail(null)}>
+          <div className="ku-modal-box" style={{ maxWidth: "560px", maxHeight: "88vh", overflowY: "auto" }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+              <h3 style={{ margin: 0, fontSize: "16px" }}>User Account Details</h3>
+              <button type="button" onClick={() => setSelectedUserDetail(null)} className="msg-icon-btn">
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "14px", marginBottom: "16px" }}>
+              {selectedUserDetail.avatar_url ? (
+                <img
+                  src={selectedUserDetail.avatar_url}
+                  alt={selectedUserDetail.display_name}
+                  style={{ width: "68px", height: "68px", borderRadius: "50%", objectFit: "cover" }}
+                />
+              ) : (
+                <div
+                  style={{
+                    width: "68px",
+                    height: "68px",
+                    borderRadius: "50%",
+                    background: selectedUserDetail.avatar_color || "#4b6bfb",
+                    color: "#fff",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: "22px",
+                    fontWeight: 800,
+                  }}
+                >
+                  {(selectedUserDetail.display_name || selectedUserDetail.username || "U").slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div>
+                <div style={{ fontWeight: 800, fontSize: "16px" }}>{selectedUserDetail.display_name}</div>
+                <div style={{ fontSize: "12.5px", color: "var(--text-muted)" }}>
+                  @{selectedUserDetail.username} · {selectedUserDetail.email}
+                </div>
+                <div style={{ display: "flex", gap: "6px", marginTop: "6px", flexWrap: "wrap" }}>
+                  <span style={{ padding: "3px 8px", borderRadius: "6px", fontSize: "11px", fontWeight: 700, background: "rgba(75,107,251,0.15)", color: "#4b6bfb" }}>
+                    {selectedUserDetail.role}
+                  </span>
+                  <span
+                    style={{
+                      padding: "3px 8px",
+                      borderRadius: "6px",
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      background: selectedUserDetail.is_active ? "rgba(16,185,129,0.15)" : "rgba(220,38,38,0.15)",
+                      color: selectedUserDetail.is_active ? "#059669" : "#dc2626",
+                    }}
+                  >
+                    {selectedUserDetail.is_active ? "Active" : "Suspended"}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", fontSize: "13px", marginBottom: "14px" }}>
+              <div className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>University</span>
+                <strong>{selectedUserDetail.university || "—"}</strong>
+              </div>
+              <div className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Campus</span>
+                <strong>{selectedUserDetail.campus || "—"}</strong>
+              </div>
+              <div className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Programme / Course</span>
+                <strong>{selectedUserDetail.programme || "—"}</strong>
+              </div>
+              <div className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Department</span>
+                <strong>{selectedUserDetail.department || "—"}</strong>
+              </div>
+              <div className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Study Year / Semester</span>
+                <strong>
+                  {selectedUserDetail.year_of_study ? `Year ${selectedUserDetail.year_of_study}` : "—"}
+                  {selectedUserDetail.semester ? ` · Sem ${selectedUserDetail.semester}` : ""}
+                </strong>
+              </div>
+              <div className="ku-borderless-row" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Number of Friends</span>
+                <strong>{selectedUserDetail.friends_count ?? 0}</strong>
+              </div>
+            </div>
+
+            {selectedUserDetail.bio && (
+              <div style={{ marginBottom: "14px", fontSize: "13px" }}>
+                <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "3px" }}>Bio</div>
+                <div>{selectedUserDetail.bio}</div>
+              </div>
+            )}
+
+            <div style={{ marginBottom: "16px" }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "6px" }}>
+                Groups Joined ({(selectedUserDetail.groups || []).length})
+              </div>
+              {(selectedUserDetail.groups || []).length === 0 ? (
+                <div style={{ fontSize: "12.5px", color: "var(--text-muted)" }}>Not a member of any groups.</div>
+              ) : (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                  {selectedUserDetail.groups.map((g) => (
+                    <span
+                      key={g.id}
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "999px",
+                        fontSize: "12px",
+                        background: "var(--bg-hover)",
+                        color: "var(--text-main)",
+                      }}
+                    >
+                      {g.title}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button type="button" onClick={() => setSelectedUserDetail(null)} className="ku-btn-primary">
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Suspend User Modal (with Reason & Resume Period Notification) */}
+      {suspendTarget && (
+        <div className="ku-modal-backdrop" onClick={() => setSuspendTarget(null)}>
+          <div className="ku-modal-box" style={{ maxWidth: "440px" }} onClick={(e) => e.stopPropagation()}>
+            <h4 style={{ margin: "0 0 6px" }}>Suspend @{suspendTarget.username}</h4>
+            <p style={{ margin: "0 0 12px", fontSize: "12.5px", color: "var(--text-muted)" }}>
+              A suspension notice will be sent to {suspendTarget.display_name} explaining why the account is suspended and when it will resume.
+            </p>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!suspendReason.trim()) {
+                  showToast("Please enter the reason for suspension.");
+                  return;
+                }
+                setSuspendingUser(true);
+                try {
+                  const updated = await api.updateAdminUser(suspendTarget.id, {
+                    is_active: false,
+                    suspend_reason: suspendReason.trim(),
+                    resume_period: suspendResumePeriod.trim() || "Until further notice",
+                  });
+                  setUsers((prev) => prev.map((x) => (x.id === suspendTarget.id ? updated : x)));
+                  setSuspendTarget(null);
+                  showToast(`Suspended @${suspendTarget.username} and sent notification`);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : "Could not suspend user");
+                } finally {
+                  setSuspendingUser(false);
+                }
+              }}
+              style={{ display: "grid", gap: "10px" }}
+            >
+              <div>
+                <label style={{ fontSize: "12px", fontWeight: 600, display: "block", marginBottom: "4px" }}>
+                  Reason for Suspension *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  className="ku-auth-input"
+                  value={suspendReason}
+                  onChange={(e) => setSuspendReason(e.target.value)}
+                  placeholder="e.g., Violation of Kampala University community conduct guidelines"
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: "12px", fontWeight: 600, display: "block", marginBottom: "4px" }}>
+                  Period to Resume
+                </label>
+                <input
+                  type="text"
+                  className="ku-auth-input"
+                  value={suspendResumePeriod}
+                  onChange={(e) => setSuspendResumePeriod(e.target.value)}
+                  placeholder="e.g., 7 days, 14 days, or Until 2026-12-31"
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }}>
+                <button type="button" onClick={() => setSuspendTarget(null)} className="ku-nav-pill">Cancel</button>
+                <button
+                  type="submit"
+                  disabled={suspendingUser}
+                  style={{
+                    padding: "8px 14px",
+                    borderRadius: "8px",
+                    border: "none",
+                    background: "#dc2626",
+                    color: "#fff",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  {suspendingUser ? "Suspending..." : "Suspend & Notify"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete User Confirmation Modal */}
+      {deleteUserTarget && (
+        <div className="ku-modal-backdrop" onClick={() => setDeleteUserTarget(null)}>
+          <div className="ku-modal-box" style={{ maxWidth: "400px" }} onClick={(e) => e.stopPropagation()}>
+            <h4 style={{ margin: "0 0 8px", color: "#dc2626" }}>Delete Account Permanently</h4>
+            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
+              Are you sure you want to permanently delete <strong>{deleteUserTarget.display_name}</strong> (@{deleteUserTarget.username})? This action cannot be undone.
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button type="button" onClick={() => setDeleteUserTarget(null)} className="ku-nav-pill">Cancel</button>
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={async () => {
+                  setDeletingUser(true);
+                  try {
+                    await api.deleteAdminUser(deleteUserTarget.id);
+                    setUsers((prev) => prev.filter((x) => x.id !== deleteUserTarget.id));
+                    setDeleteUserTarget(null);
+                    showToast(`Deleted @${deleteUserTarget.username}`);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : "Could not delete user");
+                  } finally {
+                    setDeletingUser(false);
+                  }
+                }}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: "#dc2626",
+                  color: "#fff",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                {deletingUser ? "Deleting..." : "Delete Account"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {logoutOpen && (
         <div className="ku-modal-backdrop">

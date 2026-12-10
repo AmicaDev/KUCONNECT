@@ -498,7 +498,13 @@ export function App() {
 
   // Admin Control Center (strictly separate from regular user dashboard, read-only for chats)
   if (isAdmin) {
-    return <AdminDashboard profile={profile} onLogoutConfirmed={handleLogoutConfirmed} />;
+    return (
+      <AdminDashboard
+        profile={profile}
+        onProfileUpdated={setProfile}
+        onLogoutConfirmed={handleLogoutConfirmed}
+      />
+    );
   }
 
   const dismissSystemAlert = async (alertId) => {
