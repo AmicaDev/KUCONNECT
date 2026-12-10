@@ -8,6 +8,8 @@ class SiteConfig(models.Model):
     hero_slideshow_enabled = models.BooleanField(default=False)
     hero_slide_interval_ms = models.PositiveIntegerField(default=5000)
     message_retention_days = models.PositiveIntegerField(default=365)
+    marquee_text = models.CharField(max_length=260, blank=True, default="")
+    marquee_active = models.BooleanField(default=False)
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -57,3 +59,37 @@ class HomeSlide(models.Model):
 
     def __str__(self) -> str:
         return self.title or f"Slide #{self.order}"
+
+
+class SystemFeedback(models.Model):
+    """User review & feedback (<= 200 words) forwarded directly to the Developer workspace."""
+
+    class Category(models.TextChoices):
+        TECHNICAL = "TECHNICAL", "Technical"
+        FUNCTIONALITY = "FUNCTIONALITY", "Functionality"
+        USER_FRIENDLY = "USER_FRIENDLY", "User Friendly"
+
+    class Status(models.TextChoices):
+        NEW = "NEW", "New"
+        REVIEWED = "REVIEWED", "Reviewed"
+        RESOLVED = "RESOLVED", "Resolved"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="system_feedbacks",
+    )
+    category = models.CharField(max_length=24, choices=Category.choices, default=Category.TECHNICAL, db_index=True)
+    message = models.TextField(max_length=2000)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.NEW, db_index=True)
+    developer_notes = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"Feedback #{self.id} [{self.category}]"

@@ -110,13 +110,25 @@ export function NewGroupModal({ open, onClose, onCreateGroup }) {
   const [reason, setReason] = useState("Web Programming");
   const [description, setDescription] = useState("");
   const [memberQuery, setMemberQuery] = useState("");
+  const [campusFilter, setCampusFilter] = useState("");
+  const [courseFilter, setCourseFilter] = useState("");
+  const [deptFilter, setDeptFilter] = useState("");
+  const [yearFilter, setYearFilter] = useState("");
   const [users, setUsers] = useState([]);
   const [selected, setSelected] = useState([]);
 
   useEffect(() => {
     if (!open) return;
-    api.getDirectory(memberQuery, "all").then(setUsers).catch(() => setUsers([]));
-  }, [open, memberQuery]);
+    api
+      .getDirectory(memberQuery, "all", "", {
+        campus: campusFilter,
+        course: courseFilter,
+        department: deptFilter,
+        year: yearFilter,
+      })
+      .then(setUsers)
+      .catch(() => setUsers([]));
+  }, [open, memberQuery, campusFilter, courseFilter, deptFilter, yearFilter]);
 
   if (!open) return null;
 
@@ -236,13 +248,47 @@ export function NewGroupModal({ open, onClose, onCreateGroup }) {
           </div>
         )}
 
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px", marginBottom: "8px" }}>
+          <select value={campusFilter} onChange={(e) => setCampusFilter(e.target.value)} className="msg-field-input" style={{ margin: 0, padding: "6px 8px", fontSize: "12px" }}>
+            <option value="">All Campuses</option>
+            <option value="Ggaba">Ggaba</option>
+            <option value="Luwero">Luwero</option>
+            <option value="Jinja">Jinja</option>
+            <option value="Masaka">Masaka</option>
+            <option value="Mutundwe">Mutundwe</option>
+          </select>
+          <select value={yearFilter} onChange={(e) => setYearFilter(e.target.value)} className="msg-field-input" style={{ margin: 0, padding: "6px 8px", fontSize: "12px" }}>
+            <option value="">All Years</option>
+            <option value="1">Year 1</option>
+            <option value="2">Year 2</option>
+            <option value="3">Year 3</option>
+            <option value="4">Year 4</option>
+          </select>
+          <input
+            type="text"
+            value={deptFilter}
+            onChange={(e) => setDeptFilter(e.target.value)}
+            placeholder="Filter department..."
+            className="msg-field-input"
+            style={{ margin: 0, padding: "6px 8px", fontSize: "12px" }}
+          />
+          <input
+            type="text"
+            value={courseFilter}
+            onChange={(e) => setCourseFilter(e.target.value)}
+            placeholder="Filter course..."
+            className="msg-field-input"
+            style={{ margin: 0, padding: "6px 8px", fontSize: "12px" }}
+          />
+        </div>
+
         <div className="msg-search-input-wrap" style={{ marginBottom: "8px" }}>
           <Search size={14} color="#64748b" />
           <input
             type="text"
             value={memberQuery}
             onChange={(e) => setMemberQuery(e.target.value)}
-            placeholder="Search students or lecturers to mark..."
+            placeholder="Search all registered students or lecturers..."
           />
         </div>
 

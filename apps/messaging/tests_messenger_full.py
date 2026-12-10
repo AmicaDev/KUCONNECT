@@ -1596,6 +1596,111 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertFalse(m_off.json()["data"]["is_muted"])
         self.assertIsNone(m_off.json()["data"]["muted_until"])
 
+    def test_developer_console_feedback_marquee_directory_and_ai_tutor_upgrade(self):
+        from apps.accounts.models import StudentProfile
+        from apps.notifications.models import Notification
+
+        dev = User.objects.create_user(
+            username="dev_user", email="dev@ku.ac.ug", password="Pass1234!", role="DEVELOPER", email_verified=True
+        )
+        lec = User.objects.create_user(
+            username="ku_lecturer", email="lec_ku@ku.ac.ug", password="Pass1234!", role="LECTURER", first_name="Dr. Musa", email_verified=True
+        )
+        StudentProfile.objects.update_or_create(
+            user=lec,
+            defaults={"university": "Kampala University", "campus": "Ggaba", "department": "Computing & IT", "registration_type": "LECTURER", "onboarding_completed": True},
+        )
+        StudentProfile.objects.update_or_create(
+            user=self.alice,
+            defaults={"university": "Kampala University", "campus": "Ggaba", "department": "Computing & IT", "programme": "BIT", "year_of_study": 2, "onboarding_completed": True},
+        )
+        StudentProfile.objects.update_or_create(
+            user=self.bob,
+            defaults={"university": "Kampala University", "campus": "Ggaba", "department": "Computing & IT", "programme": "BIT", "year_of_study": 2, "onboarding_completed": True},
+        )
+
+        # 1. User Review & Feedback (200-word cap enforced + valid submission)
+        self.client.force_authenticate(user=self.alice)
+        too_long = "word " * 205
+        fb_fail = self.client.post("/api/v1/feedback-review/", {"category": "TECHNICAL", "message": too_long}, format="json")
+        self.assertEqual(fb_fail.status_code, 400)
+
+        fb_ok = self.client.post(
+            "/api/v1/feedback-review/",
+            {"category": "USER_FRIENDLY", "message": "The Messenger swipe and AI tutor are super smooth on my phone!"},
+            format="json",
+        )
+        self.assertEqual(fb_ok.status_code, 201)
+        fb_id = fb_ok.json()["data"]["id"]
+
+        # 2. Developer Console: overview, feedbacks, create KB Admin, clear cache, marquee (<=30 words), recycle, broadcast
+        self.client.force_authenticate(user=dev)
+        ov = self.client.get("/api/v1/developer/overview/")
+        self.assertEqual(ov.status_code, 200)
+        self.assertEqual(ov.json()["data"]["health"]["database"], "ok")
+
+        fb_list = self.client.get("/api/v1/developer/feedbacks/")
+        self.assertEqual(fb_list.status_code, 200)
+        self.assertTrue(any(f["id"] == fb_id for f in fb_list.json()["data"]))
+
+        cc = self.client.post("/api/v1/developer/clear-cache/")
+        self.assertEqual(cc.status_code, 200)
+        self.assertTrue(cc.json()["data"]["cache_cleared"])
+
+        adm_r = self.client.post(
+            "/api/v1/developer/admins/",
+            {"username": "new_kb_adm", "email": "newkbadm@ku.ac.ug", "password": "Password123!", "role": "KNOWLEDGE_ADMIN"},
+            format="json",
+        )
+        self.assertEqual(adm_r.status_code, 201)
+
+        mq_fail = self.client.patch("/api/v1/developer/marquee/", {"marquee_text": "word " * 35, "marquee_active": True}, format="json")
+        self.assertEqual(mq_fail.status_code, 400)
+
+        mq_ok = self.client.patch("/api/v1/developer/marquee/", {"marquee_text": "KU Connect v2 development update live!", "marquee_active": True}, format="json")
+        self.assertEqual(mq_ok.status_code, 200)
+        sa = self.client.get("/api/v1/site-appearance/").json()["data"]
+        self.assertTrue(sa["marquee_active"])
+
+        # Developer broadcasts notification -> Alice deletes it after reading
+        b_not = self.client.post(
+            "/api/v1/notifications/admin/send/",
+            {"title": "Dev Update", "message": "New AI coding features active!", "target": "students"},
+            format="json",
+        )
+        self.assertEqual(b_not.status_code, 201)
+
+        rec = self.client.get("/api/v1/developer/recycle-container/")
+        self.assertEqual(rec.status_code, 200)
+        self.assertEqual(rec.json()["data"]["retention_days"], 30)
+
+        self.client.force_authenticate(user=self.alice)
+        notif = Notification.objects.filter(recipient=self.alice, title="Dev Update").first()
+        self.assertIsNotNone(notif)
+        del_n = self.client.delete(f"/api/v1/notifications/{notif.id}/")
+        self.assertEqual(del_n.status_code, 200)
+
+        # 3. Friends (KU students & lecturers), Directory filters (campus/course/dept/year), Classmates & Open Friend Posts
+        pymk = self.client.get("/api/v1/auth/people-you-may-know/").json()["data"]
+        self.assertTrue(any(u["username"] == "ku_lecturer" for u in pymk))
+
+        dir_f = self.client.get("/api/v1/auth/directory/?filter=all&campus=Ggaba&course=BIT&year=2").json()["data"]
+        self.assertTrue(any(u["username"] == "bob.ku" for u in dir_f))
+
+        cm = self.client.get("/api/v1/auth/directory/?filter=classmates").json()["data"]
+        self.assertTrue(any(u["username"] == "bob.ku" for u in cm))
+
+        # 4. AI Tutor: short keyword, ATM program, 3-Q inline quiz & 3 tailored follow-ups
+        atm = self.client.post("/api/v1/chat/message/", {"message": "Write a simple ATM machine program in Python"}, format="json")
+        self.assertIn(atm.status_code, (200, 201))
+        atm_msg = atm.json()["data"]["assistant_message"]
+        self.assertEqual(len(atm_msg["suggestions"]), 3)
+
+        qz = self.client.post("/api/v1/chat/message/", {"message": "quiz"}, format="json")
+        self.assertIn(qz.status_code, (200, 201))
+        self.assertIn("answer key", qz.json()["data"]["assistant_message"]["content"].lower())
+
+
 
 
 

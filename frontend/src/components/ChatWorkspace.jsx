@@ -549,114 +549,15 @@ export function ChatWorkspace({
           </button>
 
           {thread && (
-            <>
-              <div ref={audioPopoverRef} style={{ position: "relative" }}>
-                <button
-                  type="button"
-                  onClick={() => setShowAudioPopover((v) => !v)}
-                  title="Chat & Audio Preferences"
-                  className="msg-icon-btn"
-                >
-                  <SlidersHorizontal size={17} />
-                </button>
-                {showAudioPopover && (
-                  <div className="msg-popover" style={{ width: "240px", padding: "14px" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-                      <span style={{ fontSize: "11px", fontWeight: 800, textTransform: "uppercase", color: "var(--text-muted)" }}>
-                        Thread Audio &amp; Alerts
-                      </span>
-                      <button type="button" onClick={() => setShowAudioPopover(false)} className="msg-icon-btn" style={{ width: "22px", height: "22px" }}>
-                        <X size={13} />
-                      </button>
-                    </div>
-                    <label style={{ display: "flex", justifyContent: "space-between", fontSize: "12.5px", padding: "6px 0" }}>
-                      <span>Auto-read incoming</span>
-                      <input
-                        type="checkbox"
-                        checked={thread.tts_auto_read ?? prefs.auto_read_tts}
-                        onChange={(e) => onUpdateThreadPrefs({ tts_auto_read: e.target.checked })}
-                      />
-                    </label>
-                    <label style={{ display: "flex", justifyContent: "space-between", fontSize: "12.5px", padding: "6px 0" }}>
-                      <span>Mute notifications</span>
-                      <input
-                        type="checkbox"
-                        checked={thread.is_muted}
-                        onChange={(e) => onUpdateThreadPrefs({ is_muted: e.target.checked })}
-                      />
-                    </label>
-                    <div style={{ marginTop: "4px", marginBottom: "6px" }}>
-                      <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-                        Smart Mute (Lectures / Exams)
-                      </span>
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "4px", marginTop: "4px" }}>
-                        {[
-                          { label: "1h", hours: 1 },
-                          { label: "8h", hours: 8 },
-                          { label: "24h", hours: 24 },
-                          { label: "Off", hours: 0 },
-                        ].map((opt) => (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={() => onUpdateThreadPrefs({ mute_hours: opt.hours })}
-                            style={{
-                              padding: "4px 0",
-                              borderRadius: "7px",
-                              border: "none",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              background: "var(--bg-input)",
-                              color: "var(--text-primary)",
-                              cursor: "pointer",
-                            }}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div style={{ marginTop: "8px" }}>
-                      <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>TTS Speed</span>
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "4px", marginTop: "6px" }}>
-                        {[0.75, 1.0, 1.25, 1.5].map((spd) => (
-                          <button
-                            key={spd}
-                            type="button"
-                            onClick={() => onUpdateThreadPrefs({ tts_speed: spd })}
-                            style={{
-                              padding: "5px 0",
-                              borderRadius: "8px",
-                              border: "none",
-                              fontSize: "11px",
-                              fontWeight: 700,
-                              background: (thread.tts_speed || prefs.tts_speed) === spd ? "var(--brand-blue)" : "var(--bg-input)",
-                              color: (thread.tts_speed || prefs.tts_speed) === spd ? "#fff" : "var(--text-primary)",
-                            }}
-                          >
-                            {spd}x
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <button type="button" onClick={onOpenThreadSettings} title="Group / Thread Settings" className="msg-icon-btn">
-                <Settings size={17} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onDeleteThread(thread)}
-                title="Delete Conversation"
-                className="msg-icon-btn"
-                style={{ color: "var(--danger)" }}
-              >
-                <Trash2 size={17} />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => onDeleteThread(thread)}
+              title="Delete Conversation"
+              className="msg-icon-btn"
+              style={{ color: "var(--danger)" }}
+            >
+              <Trash2 size={17} />
+            </button>
           )}
 
           <button
@@ -884,8 +785,21 @@ export function ChatWorkspace({
                         className="ku-btn-primary"
                         style={{ padding: "9px 16px", fontSize: "13px" }}
                       >
-                        <Settings size={14} /> Profile &amp; All Settings
+                        <Settings size={14} /> Profile, Chat &amp; Audio Settings
                       </button>
+                      {thread && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileView(null);
+                            onOpenThreadSettings?.();
+                          }}
+                          className="ku-nav-pill"
+                          style={{ padding: "9px 16px", fontSize: "13px" }}
+                        >
+                          <SlidersHorizontal size={14} /> Group &amp; Thread Settings
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -1715,13 +1629,15 @@ export function ChatWorkspace({
             </button>
 
             <div ref={emojiMenuRef} className="msg-composer-input-pill" style={{ position: "relative" }}>
-              <input
+              <textarea
                 ref={composerInputRef}
-                type="text"
+                rows={1}
                 value={text}
                 onChange={(e) => {
                   const val = e.target.value;
                   setText(val);
+                  e.target.style.height = "auto";
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
                   if (val.length === 0) {
                     lastTypingPingRef.current = 0;
                     onTyping(false);
@@ -1730,6 +1646,15 @@ export function ChatWorkspace({
                     if (now - lastTypingPingRef.current > 2400) {
                       lastTypingPingRef.current = now;
                       onTyping(true);
+                    }
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSend();
+                    if (composerInputRef.current) {
+                      composerInputRef.current.style.height = "auto";
                     }
                   }
                 }}

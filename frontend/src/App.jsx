@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
+  Bell,
   BookOpen,
   Bot,
   GraduationCap,
@@ -8,6 +10,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  MessageSquarePlus,
   MoreVertical,
   ShieldAlert,
   Trophy,
@@ -25,6 +28,7 @@ import {
   ContactsModal,
 } from "./components/MessengerActionModals";
 import { MessengerTopNav } from "./components/MessengerTopNav";
+import NotificationsModal from "./components/NotificationsModal";
 import { OnboardingModal } from "./components/OnboardingModal";
 import {
   GlobalSearchModal,
@@ -35,10 +39,12 @@ import {
 } from "./components/SecondaryModals";
 import { SettingsModal } from "./components/SettingsModal";
 import { ThreadListPane } from "./components/ThreadListPane";
+import UserFeedbackModal from "./components/UserFeedbackModal";
 import { DEFAULT_PREFS } from "./constants";
 import { AdminDashboard } from "./pages/AdminDashboard";
 import { AuthPage } from "./pages/AuthPage";
 import { ChatbotPage } from "./pages/ChatbotPage";
+import { DeveloperWorkspace } from "./pages/DeveloperWorkspace";
 import { HomePage } from "./pages/HomePage";
 import { KnowledgeAdminWorkspace } from "./pages/KnowledgeAdminWorkspace";
 import { ModeratorWorkspace } from "./pages/ModeratorWorkspace";
@@ -48,6 +54,7 @@ import { StaffWorkspace } from "./pages/StaffWorkspace";
 import { playChime, speakText } from "./utils/audio";
 
 function getDefaultHomeRoute(role) {
+  if (role === "DEVELOPER") return "/developer";
   if (role === "KNOWLEDGE_ADMIN") return "/knowledge";
   if (role === "MODERATOR") return "/moderation";
   return "/chatbot";
@@ -95,6 +102,20 @@ export function App() {
   const [privateReplyQuote, setPrivateReplyQuote] = useState(null);
   const [pendingQuiz, setPendingQuiz] = useState(null);
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [siteMarquee, setSiteMarquee] = useState({ active: false, text: "" });
+
+  useEffect(() => {
+    api
+      .getSiteAppearance()
+      .then((res) => {
+        if (res?.marquee_active && res?.marquee_text) {
+          setSiteMarquee({ active: true, text: res.marquee_text });
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const lastMsgIdRef = useRef(null);
   const toastTimerRef = useRef(null);
@@ -571,6 +592,12 @@ export function App() {
 
     return (
       <div className="msg-shell">
+        {siteMarquee.active && siteMarquee.text && (
+          <div className="ku-marquee-bar" role="status" aria-live="polite">
+            <span className="ku-marquee-track">{siteMarquee.text}</span>
+          </div>
+        )}
+
         {systemAlerts.length > 0 && (
           <div className="ku-system-alert-banner">
             <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
@@ -914,7 +941,18 @@ export function App() {
           </div>
         )}
 
-        {logoutModalOpen && (
+        <UserFeedbackModal
+        open={feedbackModalOpen}
+        onClose={() => setFeedbackModalOpen(false)}
+        onSubmitted={() => showToast("Feedback forwarded to the Developer")}
+      />
+
+      <NotificationsModal
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+      />
+
+      {logoutModalOpen && (
           <div className="ku-modal-backdrop">
             <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
               <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
@@ -1033,6 +1071,11 @@ export function App() {
                     <BookOpen size={15} /> Knowledge Studio
                   </button>
                 )}
+                {profile?.role === "DEVELOPER" && (
+                  <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/developer"); }} className="msg-popover-item">
+                    <Activity size={15} /> Developer Console
+                  </button>
+                )}
                 {profile?.role === "MODERATOR" && (
                   <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/moderation"); }} className="msg-popover-item">
                     <ShieldAlert size={15} /> Moderation Desk
@@ -1047,6 +1090,12 @@ export function App() {
                 <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/quizzes"); }} className="msg-popover-item">
                   <Trophy size={15} /> CS Quizzes
                 </button>
+                <button type="button" onClick={() => { setTopMenuOpen(false); setNotificationsOpen(true); }} className="msg-popover-item">
+                  <Bell size={15} /> Notifications
+                </button>
+                <button type="button" onClick={() => { setTopMenuOpen(false); setFeedbackModalOpen(true); }} className="msg-popover-item">
+                  <MessageSquarePlus size={15} /> Review &amp; Feedback
+                </button>
                 <button type="button" onClick={() => { setTopMenuOpen(false); navigate("/profile"); }} className="msg-popover-item">
                   <User size={15} /> Profile &amp; Settings
                 </button>
@@ -1057,6 +1106,12 @@ export function App() {
             )}
           </div>
         </header>
+
+        {siteMarquee.active && siteMarquee.text && (
+          <div className="ku-marquee-bar" role="status" aria-live="polite">
+            <span className="ku-marquee-track">{siteMarquee.text}</span>
+          </div>
+        )}
 
         {systemAlerts.length > 0 && (
           <div className="ku-system-alert-banner">
@@ -1072,7 +1127,9 @@ export function App() {
           </div>
         )}
 
-        {route === "/studio" && ["STAFF", "LECTURER", "TEACHER"].includes(profile?.role) ? (
+        {route === "/developer" && profile?.role === "DEVELOPER" ? (
+          <DeveloperWorkspace profile={profile} onNavigate={navigate} onLogoutConfirmed={handleLogoutConfirmed} />
+        ) : route === "/studio" && ["STAFF", "LECTURER", "TEACHER"].includes(profile?.role) ? (
           <StaffWorkspace profile={profile} onNavigate={navigate} />
         ) : route === "/knowledge" && profile?.role === "KNOWLEDGE_ADMIN" ? (
           <KnowledgeAdminWorkspace profile={profile} onNavigate={navigate} />
@@ -1132,6 +1189,17 @@ export function App() {
           setSettingsOpen(false);
           navigate("/register");
         }}
+      />
+
+      <UserFeedbackModal
+        open={feedbackModalOpen}
+        onClose={() => setFeedbackModalOpen(false)}
+        onSubmitted={() => showToast("Feedback forwarded to the Developer")}
+      />
+
+      <NotificationsModal
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
       />
 
       {logoutModalOpen && (

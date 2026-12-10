@@ -19,6 +19,7 @@ class User(AbstractUser):
 
     class Role(models.TextChoices):
         SUPERADMIN = roles.SUPERADMIN, "Super administrator"
+        DEVELOPER = roles.DEVELOPER, "Developer"
         ADMIN = roles.ADMIN, "Administrator"
         KNOWLEDGE_ADMIN = roles.KNOWLEDGE_ADMIN, "Knowledge administrator"
         LECTURER = roles.LECTURER, "Lecturer"

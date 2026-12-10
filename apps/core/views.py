@@ -11,9 +11,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts import audit
-from apps.accounts.permissions import IsAdminRole
+from apps.accounts.permissions import IsAdminRole, IsDeveloper
 
-from .models import HomeSlide, SiteConfig
+from .models import HomeSlide, SiteConfig, SystemFeedback
 from .responses import ok
 
 logger = logging.getLogger("ku.app")
@@ -135,6 +135,8 @@ def _site_appearance_payload() -> dict:
         "hero_slideshow_enabled": cfg.hero_slideshow_enabled,
         "hero_slide_interval_ms": cfg.hero_slide_interval_ms,
         "message_retention_days": cfg.message_retention_days,
+        "marquee_text": cfg.marquee_text or "",
+        "marquee_active": bool(cfg.marquee_active and (cfg.marquee_text or "").strip()),
         "slides": [_serialize_slide(s) for s in slides if s.image or s.image_url],
     }
 
@@ -295,3 +297,304 @@ class SuperAdminEscalationsView(APIView):
             return Response({"success": False, "message": "Unknown escalation kind."}, status=400)
         audit.record("admin.escalation_resolved", actor=request.user, new={"kind": kind, "id": item_id, "resolution": resolution}, request=request)
         return ok({"ok": True}, "Escalation resolved")
+
+
+def _serialize_feedback(fb: SystemFeedback) -> dict:
+    return {
+        "id": fb.id,
+        "username": fb.user.username if fb.user else "anonymous",
+        "display_name": fb.user.display_name if fb.user else "Anonymous",
+        "category": fb.category,
+        "message": fb.message,
+        "status": fb.status,
+        "developer_notes": fb.developer_notes,
+        "created_at": fb.created_at,
+        "updated_at": fb.updated_at,
+    }
+
+
+class UserSystemFeedbackView(APIView):
+    """Any signed-in user can submit Review & Feedback (<= 200 words) forwarded to the Developer."""
+
+    from rest_framework.permissions import IsAuthenticated
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        category = (request.data.get("category") or SystemFeedback.Category.TECHNICAL).strip().upper()
+        if category not in SystemFeedback.Category.values:
+            category = SystemFeedback.Category.TECHNICAL
+        message = (request.data.get("message") or "").strip()
+        if not message:
+            return Response({"success": False, "message": "Please write your feedback before submitting."}, status=400)
+        word_count = len(message.split())
+        if word_count > 200:
+            return Response(
+                {"success": False, "message": f"Feedback must not exceed 200 words (currently {word_count} words)."},
+                status=400,
+            )
+        fb = SystemFeedback.objects.create(user=request.user, category=category, message=message)
+        return ok(
+            _serialize_feedback(fb),
+            "Thank you! Your feedback has been forwarded to the Developer to help improve system performance.",
+            status=201,
+        )
+
+
+class DeveloperOverviewView(APIView):
+    """Developer Console telemetry: system performance, API latency, DB/cache health, user stats, feedbacks."""
+
+    permission_classes = [IsDeveloper]
+
+    def get(self, request):
+        from django.contrib.auth import get_user_model
+        from django.db.models import Avg, Count
+        from apps.chatbot.models import AIProviderLog
+        from apps.conversations.models import ChatMessage
+        from apps.messaging.models import DirectMessage, MessageThread
+
+        User = get_user_model()
+        cfg = SiteConfig.load()
+        logs_agg = AIProviderLog.objects.aggregate(
+            total_calls=Count("id"),
+            avg_latency_ms=Avg("latency_ms"),
+        )
+        failed_calls = AIProviderLog.objects.filter(ok=False).count()
+        role_counts = {
+            row["role"]: row["c"]
+            for row in User.objects.values("role").annotate(c=Count("id"))
+        }
+        return ok(
+            {
+                "health": {"database": _check_database(), "cache": _check_cache(), "version": settings.APP_VERSION},
+                "api_performance": {
+                    "total_ai_calls": logs_agg["total_calls"] or 0,
+                    "failed_ai_calls": failed_calls,
+                    "avg_latency_ms": round(logs_agg["avg_latency_ms"] or 0.0, 1),
+                },
+                "totals": {
+                    "users": User.objects.count(),
+                    "active_users": User.objects.filter(is_active=True).count(),
+                    "role_counts": role_counts,
+                    "direct_messages": DirectMessage.objects.count(),
+                    "message_threads": MessageThread.objects.count(),
+                    "ai_messages": ChatMessage.objects.count(),
+                    "open_feedbacks": SystemFeedback.objects.exclude(status=SystemFeedback.Status.RESOLVED).count(),
+                },
+                "marquee": {"text": cfg.marquee_text or "", "active": bool(cfg.marquee_active)},
+            }
+        )
+
+
+class DeveloperFeedbackManageView(APIView):
+    permission_classes = [IsDeveloper]
+
+    def get(self, request):
+        qs = SystemFeedback.objects.select_related("user").all()[:100]
+        return ok([_serialize_feedback(f) for f in qs])
+
+    def patch(self, request, pk):
+        fb = generics.get_object_or_404(SystemFeedback, pk=pk)
+        st = (request.data.get("status") or "").strip().upper()
+        if st in SystemFeedback.Status.values:
+            fb.status = st
+        if "developer_notes" in request.data:
+            fb.developer_notes = str(request.data.get("developer_notes") or "").strip()[:1000]
+        fb.save()
+        return ok(_serialize_feedback(fb), "Feedback updated")
+
+
+class DeveloperAdminManageView(APIView):
+    """Developer creates and manages Administrators and Knowledge Base Admins."""
+
+    permission_classes = [IsDeveloper]
+
+    def get(self, request):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        admins = User.objects.filter(role__in=["ADMIN", "KNOWLEDGE_ADMIN", "MODERATOR", "DEVELOPER"]).order_by("-created_at")[:60]
+        return ok(
+            [
+                {
+                    "id": u.id,
+                    "username": u.username,
+                    "email": u.email,
+                    "display_name": u.display_name,
+                    "role": u.role,
+                    "is_active": u.is_active,
+                    "created_at": u.created_at,
+                }
+                for u in admins
+            ]
+        )
+
+    def post(self, request):
+        from django.contrib.auth import get_user_model
+        from apps.accounts.models import StudentProfile
+
+        User = get_user_model()
+        username = (request.data.get("username") or "").strip()
+        email = (request.data.get("email") or "").strip().lower()
+        password = request.data.get("password") or ""
+        first_name = (request.data.get("first_name") or "").strip()[:60]
+        last_name = (request.data.get("last_name") or "").strip()[:60]
+        role = (request.data.get("role") or "KNOWLEDGE_ADMIN").strip().upper()
+        if role not in ("ADMIN", "KNOWLEDGE_ADMIN", "MODERATOR"):
+            return Response({"success": False, "message": "Role must be ADMIN, KNOWLEDGE_ADMIN, or MODERATOR."}, status=400)
+        if not username or not email or len(password) < 8:
+            return Response({"success": False, "message": "Username, email, and password (8+ chars) are required."}, status=400)
+        if User.objects.filter(username__iexact=username).exists() or User.objects.filter(email__iexact=email).exists():
+            return Response({"success": False, "message": "Username or email already exists."}, status=400)
+
+        u = User.objects.create_user(
+            username=username,
+            email=email,
+            password=password,
+            first_name=first_name,
+            last_name=last_name,
+            role=role,
+            email_verified=True,
+            is_staff=True,
+        )
+        StudentProfile.objects.get_or_create(user=u, defaults={"university": "Kampala University", "onboarding_completed": True})
+        audit.record("developer.admin_created", actor=request.user, obj=u, new={"username": username, "role": role}, request=request)
+        return ok({"id": u.id, "username": u.username, "email": u.email, "role": u.role, "is_active": u.is_active}, f"Created {role} account @{u.username}", status=201)
+
+    def patch(self, request, pk):
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        u = generics.get_object_or_404(User, pk=pk)
+        if u.role == "SUPERADMIN" and request.user.role != "SUPERADMIN":
+            return Response({"success": False, "message": "Cannot modify Super Admin."}, status=403)
+        if "is_active" in request.data:
+            u.is_active = bool(request.data["is_active"])
+        if "role" in request.data:
+            new_role = str(request.data["role"]).strip().upper()
+            if new_role in ("ADMIN", "KNOWLEDGE_ADMIN", "MODERATOR", "STUDENT"):
+                u.role = new_role
+                u.is_staff = new_role in ("ADMIN", "KNOWLEDGE_ADMIN", "MODERATOR")
+        u.save()
+        return ok({"id": u.id, "username": u.username, "role": u.role, "is_active": u.is_active}, "Admin account updated")
+
+
+class DeveloperClearCacheView(APIView):
+    """Safely clears application cache without affecting PostgreSQL database records."""
+
+    permission_classes = [IsDeveloper]
+
+    def post(self, request):
+        cache.clear()
+        audit.record("developer.cache_cleared", actor=request.user, request=request)
+        return ok({"cache_cleared": True, "database": _check_database()}, "Application cache cleared safely without affecting database")
+
+
+class DeveloperMarqueeView(APIView):
+    """Set or toggle the top running marquee announcement (strictly <= 30 words)."""
+
+    permission_classes = [IsDeveloper]
+
+    def patch(self, request):
+        cfg = SiteConfig.load()
+        if "marquee_text" in request.data:
+            txt = (request.data.get("marquee_text") or "").strip()
+            words = txt.split()
+            if len(words) > 30:
+                return Response(
+                    {"success": False, "message": f"Marquee text must not exceed 30 words (currently {len(words)} words)."},
+                    status=400,
+                )
+            cfg.marquee_text = txt
+        if "marquee_active" in request.data:
+            cfg.marquee_active = bool(request.data["marquee_active"])
+        cfg.updated_by = request.user
+        cfg.save()
+        audit.record("developer.marquee_updated", actor=request.user, new={"active": cfg.marquee_active, "text": cfg.marquee_text}, request=request)
+        return ok({"marquee_text": cfg.marquee_text, "marquee_active": cfg.marquee_active}, "Top marquee banner updated")
+
+
+class DeveloperRecycleContainerView(APIView):
+    """Recycle Container holding deleted chats, messages, images, and videos; auto-erases items > 30 days old."""
+
+    permission_classes = [IsDeveloper]
+
+    def _auto_purge_30_days(self) -> int:
+        from datetime import timedelta
+        from django.utils import timezone
+        from apps.conversations.models import ChatSession
+        from apps.messaging.models import DirectMessage, MessageThread
+
+        cutoff = timezone.now() - timedelta(days=30)
+        purged = 0
+        old_msgs = DirectMessage.objects.filter(deleted_for_everyone=True, created_at__lt=cutoff)
+        purged += old_msgs.count()
+        old_msgs.delete()
+        old_threads = MessageThread.objects.filter(is_deleted=True, deleted_at__lt=cutoff)
+        purged += old_threads.count()
+        old_threads.delete()
+        old_sessions = ChatSession.objects.filter(is_deleted=True, deleted_at__lt=cutoff)
+        purged += old_sessions.count()
+        old_sessions.delete()
+        return purged
+
+    def get(self, request):
+        from apps.conversations.models import ChatSession
+        from apps.messaging.models import DirectMessage, MessageThread
+
+        auto_purged = self._auto_purge_30_days()
+        items = []
+        for m in DirectMessage.objects.filter(deleted_for_everyone=True).select_related("sender", "thread").order_by("-created_at")[:50]:
+            items.append(
+                {
+                    "kind": "message",
+                    "id": m.id,
+                    "media_type": m.message_type,
+                    "owner": m.sender.username if m.sender else "unknown",
+                    "title": m.attachment_name or f"Deleted {m.message_type} in Thread #{m.thread_id}",
+                    "deleted_at": m.created_at,
+                }
+            )
+        for t in MessageThread.objects.filter(is_deleted=True).order_by("-deleted_at")[:50]:
+            items.append(
+                {
+                    "kind": "thread",
+                    "id": t.id,
+                    "media_type": t.thread_type,
+                    "owner": t.deleted_by.username if t.deleted_by else "user",
+                    "title": t.title or f"Chat Thread #{t.id}",
+                    "deleted_at": t.deleted_at or t.created_at,
+                }
+            )
+        for s in ChatSession.objects.filter(is_deleted=True).order_by("-deleted_at")[:50]:
+            items.append(
+                {
+                    "kind": "ai_session",
+                    "id": s.id,
+                    "media_type": "AI_CHAT",
+                    "owner": s.user.username if s.user else "guest",
+                    "title": s.title or f"AI Session #{s.id}",
+                    "deleted_at": s.deleted_at or s.updated_at,
+                }
+            )
+        return ok({"items": items, "auto_purged_30d": auto_purged, "retention_days": 30})
+
+    def delete(self, request, kind, item_id):
+        from apps.conversations.models import ChatSession
+        from apps.messaging.models import DirectMessage, MessageThread
+
+        if kind == "message":
+            obj = generics.get_object_or_404(DirectMessage, pk=item_id)
+            if obj.attachment:
+                obj.attachment.delete(save=False)
+            obj.delete()
+        elif kind == "thread":
+            obj = generics.get_object_or_404(MessageThread, pk=item_id)
+            obj.delete()
+        elif kind == "ai_session":
+            obj = generics.get_object_or_404(ChatSession, pk=item_id)
+            obj.delete()
+        else:
+            return Response({"success": False, "message": "Invalid recycle item kind."}, status=400)
+        audit.record("developer.recycle_purged", actor=request.user, previous={"kind": kind, "id": item_id}, request=request)
+        return ok({"purged": True, "kind": kind, "id": item_id}, "Item permanently erased from Recycle Container")

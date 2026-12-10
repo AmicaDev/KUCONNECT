@@ -131,12 +131,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ confirm }),
     }),
-  getDirectory: (q = "", filter = "all", institution_type = "") =>
-    request(
-      `/api/v1/auth/directory/?q=${encodeURIComponent(q)}&filter=${filter}${
-        institution_type ? `&institution_type=${encodeURIComponent(institution_type)}` : ""
-      }`
-    ),
+  getDirectory: (q = "", filter = "all", institution_type = "", extra = {}) => {
+    const params = new URLSearchParams();
+    params.set("q", q || "");
+    params.set("filter", filter || "all");
+    if (institution_type) params.set("institution_type", institution_type);
+    if (extra.campus) params.set("campus", extra.campus);
+    if (extra.course) params.set("course", extra.course);
+    if (extra.department) params.set("department", extra.department);
+    if (extra.year) params.set("year", String(extra.year));
+    return request(`/api/v1/auth/directory/?${params.toString()}`);
+  },
   getBlocked: () => request("/api/v1/auth/blocked/"),
   blockUser: (username) =>
     request("/api/v1/auth/block/", { method: "POST", body: JSON.stringify({ username }) }),
@@ -455,6 +460,30 @@ export const api = {
   getNotifications: () => request("/api/v1/notifications/").then(asList),
   markNotificationRead: (id) =>
     request(`/api/v1/notifications/${id}/read/`, { method: "POST" }),
+  deleteNotification: (id) =>
+    request(`/api/v1/notifications/${id}/`, { method: "DELETE" }),
+  submitSystemFeedback: (category, message) =>
+    request("/api/v1/feedback-review/", {
+      method: "POST",
+      body: JSON.stringify({ category, message }),
+    }),
+  developerGetOverview: () => request("/api/v1/developer/overview/"),
+  developerGetFeedbacks: () => request("/api/v1/developer/feedbacks/"),
+  developerUpdateFeedback: (id, payload) =>
+    request(`/api/v1/developer/feedbacks/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  developerGetAdmins: () => request("/api/v1/developer/admins/"),
+  developerCreateAdmin: (payload) =>
+    request("/api/v1/developer/admins/", { method: "POST", body: JSON.stringify(payload) }),
+  developerUpdateAdmin: (id, payload) =>
+    request(`/api/v1/developer/admins/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
+  developerClearCache: () => request("/api/v1/developer/clear-cache/", { method: "POST" }),
+  developerUpdateMarquee: (payload) =>
+    request("/api/v1/developer/marquee/", { method: "PATCH", body: JSON.stringify(payload) }),
+  developerGetRecycle: () => request("/api/v1/developer/recycle-container/"),
+  developerPurgeRecycle: (kind, itemId) =>
+    request(`/api/v1/developer/recycle-container/${encodeURIComponent(kind)}/${encodeURIComponent(itemId)}/`, {
+      method: "DELETE",
+    }),
   getSystemAlerts: () => request("/api/v1/notifications/system-alerts/"),
   adminSendNotification: (payload) =>
     request("/api/v1/notifications/admin/send/", { method: "POST", body: JSON.stringify(payload) }),

@@ -1,5 +1,32 @@
 // Real-time Browser TTS, Speech-to-Text Dictation, and Notification Chime Utilities
 
+const MALE_VOICE_HINTS = [
+  "david",
+  "mark",
+  "guy",
+  "daniel",
+  "alex",
+  "james",
+  "george",
+  "ryan",
+  "arthur",
+  "male",
+  "google uk english male",
+  "microsoft david",
+  "microsoft mark",
+];
+
+function pickDefaultMaleVoice(voices) {
+  if (!Array.isArray(voices) || voices.length === 0) return null;
+  const enVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("en"));
+  const pool = enVoices.length > 0 ? enVoices : voices;
+  for (const hint of MALE_VOICE_HINTS) {
+    const match = pool.find((v) => (v.name || "").toLowerCase().includes(hint));
+    if (match) return match;
+  }
+  return pool[0] || null;
+}
+
 export function speakText(text, options = {}) {
   if (!("speechSynthesis" in window) || !text.trim()) {
     options.onEnd?.();
@@ -8,9 +35,17 @@ export function speakText(text, options = {}) {
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.rate = options.rate || 1.0;
+  const voices = window.speechSynthesis.getVoices();
   if (options.voiceName) {
-    const found = window.speechSynthesis.getVoices().find((v) => v.name === options.voiceName);
+    const found = voices.find((v) => v.name === options.voiceName);
     if (found) utterance.voice = found;
+  } else {
+    const defaultMale = pickDefaultMaleVoice(voices);
+    if (defaultMale) {
+      utterance.voice = defaultMale;
+    } else {
+      utterance.pitch = 0.88; // Consistent male-leaning default pitch if OS voices haven't loaded yet
+    }
   }
   utterance.onstart = () => options.onStart?.();
   utterance.onend = () => options.onEnd?.();

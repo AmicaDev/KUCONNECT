@@ -1029,32 +1029,14 @@ class FriendPostListCreateView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request):
-        from apps.accounts.models import Friendship
-
         now = timezone.now()
-        friend_ids = set(
-            Friendship.objects.filter(requester=request.user, status="ACCEPTED").values_list("addressee_id", flat=True)
-        ) | set(
-            Friendship.objects.filter(addressee=request.user, status="ACCEPTED").values_list("requester_id", flat=True)
-        )
-        my_thread_ids = list(
-            request.user.message_threads.filter(is_deleted=False).values_list("id", flat=True)
-        )
-        peer_ids = set(
-            MessageThread.objects.filter(id__in=my_thread_ids).values_list("participants__id", flat=True)
-        )
-        visible_authors = friend_ids | peer_ids | {request.user.id}
-
+        # Any registered user in the application can view all active non-expired Friend Posts
         qs = (
             FriendPost.objects.filter(is_active=True, expires_at__gt=now)
-            .filter(
-                Q(post_type__in=[FriendPost.PostType.SYSTEM_UPDATE, FriendPost.PostType.SYSTEM_UPGRADE, FriendPost.PostType.QUIZ_ALERT])
-                | Q(author_id__in=visible_authors)
-            )
             .select_related("author", "author__student_profile")
             .prefetch_related("photos", "video_slides", "comments", "comments__author")
             .distinct()
-            .order_by("-created_at")[:50]
+            .order_by("-created_at")[:60]
         )
         return ok(FriendPostSerializer(qs, many=True).data)
 

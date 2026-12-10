@@ -37,12 +37,14 @@ _CONNECTOR = re.compile(r"^\s*(and|also|what about|how about|vipi kuhusu|na)\b",
 _CS_KEYWORDS = re.compile(
     r"\b(python|c\+\+|cpp|\bc\b|c#|javascript|typescript|js|ts|java|vb\.?net|visual\s+basic|php|sql|mysql|postgres|postgresql|sqlite|database|"
     r"query|select\s+from|join|primary\s+key|foreign\s+key|normali[sz]ation|1nf|2nf|3nf|crud|table|"
-    r"loop|for\s+loop|while\s+loop|if\s+else|function|method|class|object|array|list|dict|dictionary|"
-    r"hashmap|string|variable|recursion|algorithm|binary\s+search|sort|sorting|stack|queue|linked\s+list|tree|graph|big\s*o|"
-    r"pointer|struct|malloc|memory|compiler|code|syntax|program|debug|error|exception|traceback|async|promise|git|"
-    r"html|css|react|django|flask|api|http|json|oop|inheritance|polymorphism|erd|schema|tcp|ip|dns|network|operating\s+system|thread|process|deadlock)\b",
+    r"loop|loops|for\s+loop|while\s+loop|if\s+else|function|functions|method|methods|class|classes|object|objects|array|arrays|list|lists|dict|dictionary|"
+    r"hashmap|string|strings|variable|variables|operator|operators|recursion|algorithm|algorithms|binary\s+search|sort|sorting|stack|queue|linked\s+list|tree|graph|big\s*o|"
+    r"pointer|pointers|struct|structs|malloc|memory|compiler|code|syntax|program|programs|programming|debug|error|exception|traceback|async|promise|git|"
+    r"atm|sum\s+of|area\s+of|triangle|circle|circumference|square|perimeter|factorial|fibonacci|palindrome|prime\s+number|"
+    r"html|css|react|django|flask|api|http|json|oop|object\s+orient\w*|inheritance|polymorphism|encapsulation|abstraction|erd|schema|tcp|ip|dns|network|operating\s+system|thread|process|deadlock)\b",
     re.I,
 )
+_INLINE_QUIZ_RE = re.compile(r"\b(quiz|practice\s+test|test\s+me|3-question\s+quiz|mcq)\b", re.I)
 _ACADEMIC_GENERAL_KEYWORDS = re.compile(
     r"\b(explain|what\s+is|define|how\s+does|example|compare|difference\s+between|write\s+a|solve|"
     r"calculate|math|algebra|calculus|statistics|physics|chemistry|biology|secondary|olevel|alevel|study\s+tips)\b",
@@ -120,8 +122,117 @@ def _search_rag_documents(terms: list, limit: int = 2) -> list[dict]:
     ]
 
 
+def _builtin_inline_quiz(topic: str) -> str:
+    t = (topic or "Python & Programming Fundamentals").strip()[:90]
+    return (
+        f"### Quick 3-Question Practice Quiz: {t}\n\n"
+        f"**1. In {t}, which practice best prevents runtime or logic bugs?**\n"
+        "A. Skipping input validation and edge-case checks\n"
+        "B. Breaking the solution into clear inputs, processing steps, and boundary checks\n"
+        "C. Copying code without tracing variable values\n"
+        "D. Using identical names for unrelated global variables\n\n"
+        f"**2. When testing a solution for {t}, what should you verify first?**\n"
+        "A. Only the longest possible input\n"
+        "B. Normal cases as well as boundary cases (such as 0, empty input, or negative numbers)\n"
+        "C. Only whether the file saves without warnings\n"
+        "D. Changing the programming language before running\n\n"
+        f"**3. Which statement about clean syntax and readability in {t} is true?**\n"
+        "A. Descriptive variable names and comments make debugging much faster\n"
+        "B. Compilers and interpreters ignore syntax rules when comments are present\n"
+        "C. Loops never require a termination condition\n"
+        "D. Functions cannot accept parameters or return values\n\n"
+        "### Answer Key\n"
+        "- **1. B** — Structured decomposition and edge-case validation catch logic errors early.\n"
+        "- **2. B** — Testing both typical and boundary inputs ensures reliable behavior.\n"
+        "- **3. A** — Clear naming and brief comments make tracing and fixing bugs straightforward."
+    )
+
+
 def _builtin_tutor_fallback(text: str) -> str:
     low = (text or "").lower()
+    if _INLINE_QUIZ_RE.search(low):
+        return _builtin_inline_quiz(text)
+    if "atm" in low:
+        return (
+            "1. **Plain-Language Concept:** An ATM simulator stores a user's account balance in a variable and uses a `while` loop with `if/elif` menu choices to check balance, deposit funds, or withdraw safely without allowing overdrafts.\n\n"
+            "2. **Clean Code Example (Python):**\n"
+            "```python\n"
+            "balance = 50000  # Starting balance in UGX\n"
+            "while True:\n"
+            "    print('\\n1. Balance  2. Deposit  3. Withdraw  4. Exit')\n"
+            "    choice = input('Choose option: ')\n"
+            "    if choice == '1':\n"
+            "        print(f'Current Balance: UGX {balance:,}')\n"
+            "    elif choice == '2':\n"
+            "        amt = int(input('Deposit amount: '))\n"
+            "        if amt > 0:\n"
+            "            balance += amt\n"
+            "    elif choice == '3':\n"
+            "        amt = int(input('Withdraw amount: '))\n"
+            "        if 0 < amt <= balance:\n"
+            "            balance -= amt\n"
+            "        else:\n"
+            "            print('Insufficient funds or invalid amount.')\n"
+            "    elif choice == '4':\n"
+            "        break\n"
+            "```\n\n"
+            "3. **Key Rule / Common Mistake:** Always validate that withdrawal amounts are greater than 0 and less than or equal to `balance` so the account cannot go negative."
+        )
+    if any(k in low for k in ("difference", "compare", "vs")) and any(k in low for k in ("java", "python", "javascript", "c")):
+        return (
+            "1. **Plain-Language Concept:** Python uses indentation and dynamic typing for concise scripts, Java uses strict static types and classes (`public static void main`), JavaScript uses `let`/`const` and curly braces for web apps, and C uses explicit types with manual memory control.\n\n"
+            "2. **Clean Code Example (Printing a Loop in Python vs Java vs C vs JavaScript):**\n"
+            "```python\n# Python (indentation, no semicolons)\nfor i in range(1, 4):\n    print(i)\n```\n"
+            "```java\n// Java (strict types + class wrapper)\nfor (int i = 1; i <= 3; i++) {\n    System.out.println(i);\n}\n```\n"
+            "```c\n/* C (explicit types + printf) */\nfor (int i = 1; i <= 3; i++) {\n    printf(\"%d\\n\", i);\n}\n```\n\n"
+            "3. **Key Rule / Common Mistake:** Never forget semicolons (`;`) and curly braces (`{}`) in Java/C/JS, and never mix tabs with spaces in Python indentation."
+        )
+    if any(k in low for k in ("area", "triangle", "circle", "circumference", "square")):
+        return (
+            "1. **Plain-Language Concept:** Geometry programs read dimensions (radius, base, height, or side), apply the mathematical formula (`0.5 * base * height`, `pi * r * r`, `2 * pi * r`, or `side * side`), and display the formatted result.\n\n"
+            "2. **Clean Code Example (Python):**\n"
+            "```python\n"
+            "import math\n\n"
+            "def area_triangle(base, height): return 0.5 * base * height\n"
+            "def area_circle(r): return math.pi * r * r\n"
+            "def circumference_circle(r): return 2 * math.pi * r\n"
+            "def area_square(side): return side * side\n\n"
+            "print('Triangle:', area_triangle(10, 6))\n"
+            "print('Circle Area:', round(area_circle(7), 2))\n"
+            "print('Circumference:', round(circumference_circle(7), 2))\n"
+            "print('Square:', area_square(5))\n"
+            "```\n\n"
+            "3. **Key Rule / Common Mistake:** Convert user input with `float(input(...))` instead of leaving it as a string, otherwise multiplication will raise a `TypeError`."
+        )
+    if "sum of" in low or ("sum" in low and "number" in low):
+        return (
+            "1. **Plain-Language Concept:** To compute the sum of numbers, initialize an accumulator variable (`total = 0`) and add each number inside a loop.\n\n"
+            "2. **Clean Code Example (Python):**\n"
+            "```python\n"
+            "n = 10\n"
+            "total = 0\n"
+            "for i in range(1, n + 1):\n"
+            "    total += i\n"
+            "print('Sum from 1 to', n, '=', total)\n"
+            "```\n\n"
+            "3. **Key Rule / Common Mistake:** Remember that `range(1, n)` stops at `n - 1`; use `range(1, n + 1)` to include `n`."
+        )
+    if any(k in low for k in ("oop", "object orient", "class", "classes", "object")):
+        return (
+            "1. **Plain-Language Concept:** Object-Oriented Programming (OOP) models real-world entities using a **Class** (the blueprint defining attributes and methods) and **Objects** (concrete instances created from that blueprint).\n\n"
+            "2. **Clean Code Example (Python Class & Object):**\n"
+            "```python\n"
+            "class Student:\n"
+            "    def __init__(self, name, reg_no):\n"
+            "        self.name = name\n"
+            "        self.reg_no = reg_no\n\n"
+            "    def introduce(self):\n"
+            "        return f'{self.name} ({self.reg_no}) - Kampala University'\n\n"
+            "s1 = Student('Amina', 'KU/BCS/001')\n"
+            "print(s1.introduce())\n"
+            "```\n\n"
+            "3. **Key Rule / Common Mistake:** In Python classes, always include `self` as the first parameter of instance methods so each object accesses its own attributes."
+        )
     if "python" in low:
         return (
             "Here is a clean Python fundamental example:\n\n"
@@ -614,6 +725,12 @@ def _build_reply(session, user_message, text, lang, cfg, use_cache) -> Reply:
         return Reply(canned.THANKS[lang], intent=intent, language=lang)
     if intent == ESCALATION:
         return Reply(canned.ESCALATE[lang], intent=intent, escalation=True, language=lang)
+    if _INLINE_QUIZ_RE.search(text or ""):
+        return _answer_cs_tutor(session, user_message, text, lang, cfg)
+    if is_cs_fundamental_query(text) and not any(
+        ku in (text or "").lower() for ku in ("kampala university", "tuition", "bursar", "ggaba", "luwero", "jinja", "masaka", "mutundwe")
+    ):
+        return _answer_cs_tutor(session, user_message, text, lang, cfg)
     return _answer_enquiry(session, user_message, text, lang, cfg, use_cache)
 
 
@@ -630,60 +747,50 @@ def _touch_session(session, user_message, assistant, reply, lang) -> None:
 
 
 def _suggested_help(text: str, reply: Reply) -> list[str]:
-    """Return contextual follow-up help options tailored to the user's question and topic."""
+    """Always return exactly 3 short, clickable follow-up suggestions tailored to what the student just asked."""
     low = f"{text} {reply.topic}".lower()
     category = (reply.sources[0].get("category", "") if reply.sources else "").lower()
 
     if reply.meta.get("cs_tutor") or is_cs_fundamental_query(text):
         return [
-            "Show me a simple SQL SELECT and JOIN example",
-            "Write a basic Python loop and function example",
-            "Explain if-else and loops in JavaScript and Java",
-            "Show a simple VB.NET console program example",
+            "Test me with a 3-question quiz",
+            "Explain with a Java and C example",
+            "Show a simple ATM machine program in Python",
         ]
     if any(k in low for k in ("fee", "tuition", "bank", "pay", "account", "loan", "cost")) or category == "fees":
         return [
-            "What are the bank accounts for Ggaba, Jinja, Masaka, Mutundwe, and Luwero campuses?",
-            "What are the functional fees and hostel accommodation costs?",
-            "What are the tuition fees for Graduate School and School of Nursing?",
-            "Does Kampala University accept Government Student Loans (HESFB)?",
+            "Show Bachelor's tuition breakdown",
+            "What are the official bank accounts for KU campuses?",
+            "What are the functional fees and hostel costs?",
         ]
     if any(k in low for k in ("nurs", "midwif", "mutundwe")):
         return [
-            "What are the UNEB and tuition fees for Nursing & Midwifery?",
-            "What are the entry requirements for Diploma and Bachelor in Nursing?",
-            "What is the Mutundwe School of Nursing bank account and contact?",
+            "UNEB and tuition fees for Nursing & Midwifery",
+            "Entry requirements for Diploma & Bachelor in Nursing",
+            "Mutundwe School of Nursing bank account & contact",
         ]
     if any(k in low for k in ("admit", "admission", "require", "entry", "kcse", "apply", "bridge")) or category == "admissions":
         return [
-            "What are the entry requirements for Diploma and Certificate programmes?",
-            "What are the KCSE entry requirements for Kenyan students?",
+            "Entry requirements for Diploma & Certificate programmes",
+            "Show Bachelor's tuition breakdown",
             "Tell me about the Pre-University bridge course",
-            "What are the tuition fees for undergraduate degrees?",
         ]
     if any(k in low for k in ("campus", "ggaba", "jinja", "masaka", "luwero", "luweero", "contact", "location")) or category == "campus":
         return [
-            "What are the tuition fees across Kampala University programmes?",
-            "What are the official bank accounts for Jinja, Masaka, Mutundwe, and Ggaba?",
-            "What regional liaison offices exist in Kenya and Rwanda?",
+            "Show Bachelor's tuition breakdown",
+            "Official bank accounts for KU campuses",
+            "Where can I check my final exam marks?",
         ]
     if any(k in low for k in ("hostel", "accommodat", "room", "meal")) or category == "accommodation":
         return [
-            "What are the mandatory functional fees per semester?",
-            "What are the official bank accounts for paying fees?",
-            "What are the contacts for Ggaba Main Campus?",
-        ]
-    if any(k in low for k in ("holiday", "inservice", "teacher")):
-        return [
-            "What are the admission requirements for Holiday Programme teachers?",
-            "What are the functional and accommodation fees for holiday sessions?",
-            "What are the official bank accounts for paying fees?",
+            "Mandatory functional fees per semester",
+            "Official bank accounts for paying fees",
+            "Contacts for Ggaba Main Campus",
         ]
     return [
-        "What are the tuition fees for undergraduate degrees at Kampala University?",
-        "What are the bank accounts for Ggaba, Jinja, Masaka, Mutundwe, and Luwero?",
-        "What are the admission requirements for a Bachelor's degree?",
-        "Write a simple Python function to check if a number is even or odd",
+        "Show Bachelor's tuition breakdown",
+        "Test me with a 3-question quiz",
+        "Explain OOP classes and objects in Python",
     ]
 
 

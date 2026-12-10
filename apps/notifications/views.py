@@ -6,8 +6,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts import audit
-from apps.accounts.permissions import IsAdminRole, IsStaffRole
+from apps.accounts import audit, roles
+from apps.accounts.permissions import IsAdminRole, IsStaffRole, role_required
 from apps.core.responses import ok
 
 User = get_user_model()
@@ -73,6 +73,18 @@ class NotificationMarkAllReadView(APIView):
         return ok({"updated_count": updated}, f"Marked {updated} notifications as read")
 
 
+class NotificationDeleteView(APIView):
+    """Allow users to delete a notification after reading."""
+
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk):
+        deleted, _ = Notification.objects.filter(pk=pk, recipient=request.user).delete()
+        if not deleted:
+            return Response({"success": False, "message": "Notification not found"}, status=404)
+        return ok({"deleted_id": pk}, "Notification deleted")
+
+
 class AnnouncementViewSet(viewsets.ModelViewSet):
     """Campus and institutional announcements."""
 
@@ -133,9 +145,9 @@ class SystemAlertsView(APIView):
 
 
 class AdminSendNotificationView(APIView):
-    """Admin broadcast notifications & system upgrade / backup alerts to users."""
+    """Admin, Knowledge Admin, or Developer broadcast notifications & system alerts to users."""
 
-    permission_classes = [IsAdminRole]
+    permission_classes = [role_required(roles.SUPERADMIN, roles.ADMIN, roles.KNOWLEDGE_ADMIN, roles.DEVELOPER)]
 
     def post(self, request):
         title = (request.data.get("title") or "").strip()[:150]

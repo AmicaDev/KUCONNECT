@@ -762,6 +762,10 @@ class UserDirectoryView(APIView):
         q = (request.query_params.get("q") or "").strip()
         filter_mode = (request.query_params.get("filter") or "all").strip().lower()
         inst_type = (request.query_params.get("institution_type") or "").strip().upper()
+        campus = (request.query_params.get("campus") or "").strip()
+        course = (request.query_params.get("course") or "").strip()
+        department = (request.query_params.get("department") or "").strip()
+        year = (request.query_params.get("year") or "").strip()
         blocked_ids = set(
             BlockedUser.objects.filter(blocker=request.user).values_list("blocked_id", flat=True)
         )
@@ -773,17 +777,26 @@ class UserDirectoryView(APIView):
         qs = (
             User.objects.filter(is_active=True)
             .exclude(id__in=excluded)
-            .exclude(role__in=[User.Role.SUPERADMIN, User.Role.ADMIN])
+            .exclude(role__in=[User.Role.SUPERADMIN, User.Role.ADMIN, User.Role.DEVELOPER])
             .select_related("student_profile")
         )
         if inst_type in ("UNIVERSITY", "SECONDARY"):
             qs = qs.filter(student_profile__institution_type=inst_type)
+        if campus:
+            qs = qs.filter(student_profile__campus__icontains=campus)
+        if course:
+            qs = qs.filter(student_profile__programme__icontains=course)
+        if department:
+            qs = qs.filter(student_profile__department__icontains=department)
+        if year and year.isdigit():
+            qs = qs.filter(student_profile__year_of_study=int(year))
         if q:
             qs = qs.filter(
                 Q(username__icontains=q)
                 | Q(first_name__icontains=q)
                 | Q(last_name__icontains=q)
                 | Q(student_profile__university__icontains=q)
+                | Q(student_profile__campus__icontains=q)
                 | Q(student_profile__department__icontains=q)
                 | Q(student_profile__programme__icontains=q)
                 | Q(student_profile__faculty__icontains=q)
@@ -794,15 +807,17 @@ class UserDirectoryView(APIView):
             if my_profile:
                 if my_profile.university:
                     qs = qs.filter(student_profile__university__iexact=my_profile.university)
+                if my_profile.campus:
+                    qs = qs.filter(student_profile__campus__iexact=my_profile.campus)
                 if my_profile.department:
                     qs = qs.filter(student_profile__department__iexact=my_profile.department)
-                elif my_profile.programme:
+                if my_profile.programme:
                     qs = qs.filter(student_profile__programme__iexact=my_profile.programme)
-                elif my_profile.faculty:
-                    qs = qs.filter(student_profile__faculty__iexact=my_profile.faculty)
+                if my_profile.year_of_study:
+                    qs = qs.filter(student_profile__year_of_study=my_profile.year_of_study)
 
         friend_ids = _friend_ids_for(request.user)
-        users = qs.order_by("first_name", "username")[:50]
+        users = qs.order_by("first_name", "username")[:200]
         return ok([_serialize_directory_user(u, friend_ids) for u in users])
 
 
@@ -881,7 +896,15 @@ class PeopleYouMayKnowView(APIView):
         qs = (
             User.objects.filter(is_active=True)
             .exclude(id__in=excluded)
-            .exclude(role__in=[User.Role.SUPERADMIN, User.Role.ADMIN])
+            .filter(
+                Q(role__in=[User.Role.STUDENT, User.Role.LECTURER])
+                | Q(student_profile__registration_type__in=["STUDENT", "LECTURER"])
+            )
+            .filter(
+                Q(student_profile__university__icontains="Kampala University")
+                | Q(student_profile__campus__in=["Ggaba", "Luwero", "Jinja", "Masaka", "Mutundwe", "Kampala University"])
+                | Q(email__iendswith="@ku.ac.ug")
+            )
             .select_related("student_profile")
         )
         q = (request.query_params.get("q") or "").strip()
@@ -890,6 +913,7 @@ class PeopleYouMayKnowView(APIView):
                 Q(username__icontains=q)
                 | Q(first_name__icontains=q)
                 | Q(last_name__icontains=q)
+                | Q(student_profile__campus__icontains=q)
                 | Q(student_profile__university__icontains=q)
                 | Q(student_profile__department__icontains=q)
             )
@@ -898,11 +922,11 @@ class PeopleYouMayKnowView(APIView):
 
         def _rank(u):
             prof = getattr(u, "student_profile", None)
-            same_uni = int(bool(my_profile and my_profile.university and prof and prof.university.lower() == my_profile.university.lower()))
+            same_campus = int(bool(my_profile and my_profile.campus and prof and prof.campus.lower() == my_profile.campus.lower()))
             same_dept = int(bool(my_profile and my_profile.department and prof and prof.department.lower() == my_profile.department.lower()))
-            return (-same_uni, -same_dept, u.first_name.lower(), u.username.lower())
+            return (-same_campus, -same_dept, u.first_name.lower(), u.username.lower())
 
-        ranked = sorted(qs[:60], key=_rank)[:30]
+        ranked = sorted(qs[:100], key=_rank)[:50]
         return ok([_serialize_directory_user(u, friend_ids) for u in ranked])
 
 

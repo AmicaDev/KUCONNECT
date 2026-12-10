@@ -27,6 +27,10 @@ class IsSuperAdmin(HasRole):
     allowed_roles = frozenset({roles.SUPERADMIN})
 
 
+class IsDeveloper(HasRole):
+    allowed_roles = roles.DEVELOPER_ROLES
+
+
 class IsAdminRole(HasRole):
     allowed_roles = roles.ADMIN_ROLES
 

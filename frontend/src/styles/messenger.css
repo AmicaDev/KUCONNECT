@@ -940,7 +940,7 @@ html.dark .msg-thread-row:hover {
 
 .msg-composer-form {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
 }
 
@@ -948,20 +948,63 @@ html.dark .msg-thread-row:hover {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   background: var(--bg-input);
   border: 1px solid var(--border-color);
-  border-radius: 999px;
+  border-radius: 22px;
   padding: 4px 12px;
 }
 
-.msg-composer-input-pill input {
+.msg-composer-input-pill input,
+.msg-composer-input-pill textarea {
   width: 100%;
   border: none;
   background: transparent;
   padding: 7px 4px;
   font-size: 14px;
+  font-family: inherit;
+  color: var(--text-primary);
+  line-height: 1.4;
+  resize: none;
+  max-height: 160px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
   outline: none;
+}
+
+/* Developer Top Running Marquee Banner */
+.ku-marquee-bar {
+  width: 100%;
+  overflow: hidden;
+  background: linear-gradient(90deg, #0f172a, #0d9488, #0f172a);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 6px 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+  z-index: 45;
+}
+
+.ku-marquee-track {
+  display: inline-block;
+  padding-left: 100%;
+  animation: kuMarqueeScroll 22s linear infinite;
+}
+
+.ku-marquee-bar:hover .ku-marquee-track {
+  animation-play-state: paused;
+}
+
+@keyframes kuMarqueeScroll {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
 }
 
 .msg-send-btn {
