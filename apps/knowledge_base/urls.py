@@ -20,6 +20,7 @@ urlpatterns = [
     path("documents/upload/", views.DocumentUploadView.as_view(), name="document-upload"),
     path("documents/<uuid:public_id>/generate-faqs/", views.GenerateFAQsFromDocView.as_view(), name="doc-generate-faqs"),
     path("rag-documents/", views.RagDocumentManageView.as_view(), name="rag-document-list"),
+    path("rag-documents/reindex-all/", views.RagReindexAllView.as_view(), name="rag-document-reindex-all"),
     path("rag-documents/<int:pk>/", views.RagDocumentManageView.as_view(), name="rag-document-detail"),
     path("rag-documents/<int:pk>/generate-quiz-bank/", views.RagGenerateQuizBankView.as_view(), name="rag-generate-quiz"),
     path("rag-documents/<int:pk>/rollback/", views.RagDocumentRollbackView.as_view(), name="rag-document-rollback"),

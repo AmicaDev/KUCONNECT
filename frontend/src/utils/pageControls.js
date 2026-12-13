@@ -15,9 +15,10 @@ export function readBootCache() {
     if (sessionStorage.getItem(HARD_RELOAD_FLAG)) {
       sessionStorage.removeItem(HARD_RELOAD_FLAG);
       sessionStorage.removeItem(BOOT_CACHE_KEY);
+      localStorage.removeItem(BOOT_CACHE_KEY);
       return null;
     }
-    const raw = sessionStorage.getItem(BOOT_CACHE_KEY);
+    const raw = localStorage.getItem(BOOT_CACHE_KEY) || sessionStorage.getItem(BOOT_CACHE_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -26,10 +27,24 @@ export function readBootCache() {
 
 export function writeBootCache(state) {
   try {
-    if (state) sessionStorage.setItem(BOOT_CACHE_KEY, JSON.stringify(state));
-    else sessionStorage.removeItem(BOOT_CACHE_KEY);
+    if (state) {
+      const json = JSON.stringify(state);
+      localStorage.setItem(BOOT_CACHE_KEY, json);
+      sessionStorage.setItem(BOOT_CACHE_KEY, json);
+    } else {
+      clearBootCache();
+    }
   } catch {
     // storage unavailable (private mode) - splash will simply show on reload
+  }
+}
+
+export function clearBootCache() {
+  try {
+    localStorage.removeItem(BOOT_CACHE_KEY);
+    sessionStorage.removeItem(BOOT_CACHE_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 

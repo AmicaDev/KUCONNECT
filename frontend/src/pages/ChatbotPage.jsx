@@ -186,7 +186,8 @@ export function ChatbotPage({
                         <strong>Verified Sources:</strong>{" "}
                         {m.sources.map((src, idx) => (
                           <span key={idx}>
-                            {src.source_name || src.title}
+                            {src.source_name ||
+                              (src.page_number ? `${src.title} (Page ${src.page_number})` : src.title)}
                             {idx < m.sources.length - 1 ? " · " : ""}
                           </span>
                         ))}

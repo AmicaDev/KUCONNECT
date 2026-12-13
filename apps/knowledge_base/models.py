@@ -314,6 +314,7 @@ class UploadedDocument(models.Model):
     class DocStatus(models.TextChoices):
         PENDING = "PENDING", "Pending Processing"
         PROCESSED = "PROCESSED", "Processed"
+        READY = "READY", "Ready"
         FAILED = "FAILED", "Processing Failed"
 
     class ApprovalStatus(models.TextChoices):
@@ -327,8 +328,12 @@ class UploadedDocument(models.Model):
     file = models.FileField(upload_to="documents/%Y/%m/", blank=True, null=True)
     extracted_text = models.TextField(blank=True)
     chunk_count = models.PositiveIntegerField(default=0)
+    page_count = models.PositiveIntegerField(default=0)
     file_size_bytes = models.PositiveIntegerField(default=0)
     content_type = models.CharField(max_length=100, default="text/plain")
+    campus = models.CharField(max_length=60, default="ALL", blank=True, db_index=True)
+    category_name = models.CharField(max_length=100, blank=True, default="")
+    error_message = models.TextField(blank=True, default="")
     status = models.CharField(max_length=20, choices=DocStatus.choices, default=DocStatus.PENDING)
     approval_status = models.CharField(
         max_length=20,
@@ -366,6 +371,29 @@ class UploadedDocument(models.Model):
 
     def __str__(self) -> str:
         return f"{self.title} ({self.status})"
+
+
+class DocumentChunk(models.Model):
+    """Persisted, page-aware text and table chunks digested from UploadedDocument files."""
+
+    document = models.ForeignKey(UploadedDocument, on_delete=models.CASCADE, related_name="chunks")
+    chunk_index = models.PositiveIntegerField(default=0)
+    page_number = models.PositiveIntegerField(default=1)
+    heading = models.CharField(max_length=240, blank=True, default="")
+    content = models.TextField()
+    normalized_content = models.TextField(blank=True, default="")
+    token_estimate = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["document_id", "chunk_index"]
+        indexes = [
+            models.Index(fields=["document", "chunk_index"], name="kb_chunk_doc_idx"),
+            models.Index(fields=["document", "page_number"], name="kb_chunk_doc_page_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.document.title} [p.{self.page_number} #{self.chunk_index}]"
 
 
 class GeneratedFAQ(models.Model):

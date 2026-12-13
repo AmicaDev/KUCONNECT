@@ -134,9 +134,13 @@ class KnowledgeTelemetryView(APIView):
         docs = UploadedDocument.objects
         rag_sync = {
             "total": docs.count(),
-            "processed": docs.filter(status=UploadedDocument.DocStatus.PROCESSED, is_archived=False).count(),
+            "processed": docs.filter(
+                status__in=[UploadedDocument.DocStatus.READY, UploadedDocument.DocStatus.PROCESSED],
+                is_archived=False,
+            ).count(),
             "archived": docs.filter(is_archived=True).count(),
             "pending": docs.filter(status=UploadedDocument.DocStatus.PENDING, is_archived=False).count(),
+            "failed": docs.filter(status=UploadedDocument.DocStatus.FAILED, is_archived=False).count(),
         }
         return ok(
             {

@@ -12,7 +12,7 @@ from django.core.cache import cache
 from rest_framework.exceptions import ValidationError
 
 from apps.conversations.models import ChatMessage, ChatSession
-from apps.knowledge_base.retrieval import search_public
+from apps.knowledge_base.retrieval import search_document_chunks, search_public
 from apps.knowledge_base.text import normalize_text
 
 from . import canned, grounding, injection
@@ -36,7 +36,7 @@ _PRONOUNS = re.compile(r"\b(it|its|that|this|they|them|their|there|those|these|h
 _CONNECTOR = re.compile(r"^\s*(and|also|what about|how about|vipi kuhusu|na)\b", re.I)
 _CS_KEYWORDS = re.compile(
     r"\b(python|c\+\+|cpp|\bc\b|c#|javascript|typescript|js|ts|java|vb\.?net|visual\s+basic|php|sql|mysql|postgres|postgresql|sqlite|database|"
-    r"query|select\s+from|join|primary\s+key|foreign\s+key|normali[sz]ation|1nf|2nf|3nf|crud|table|"
+    r"query|select\s+from|join|primary\s+key|foreign\s+key|normali[sz]ation|1nf|2nf|3nf|crud|"
     r"loop|loops|for\s+loop|while\s+loop|if\s+else|function|functions|method|methods|class|classes|object|objects|array|arrays|list|lists|dict|dictionary|"
     r"hashmap|string|strings|variable|variables|operator|operators|recursion|algorithm|algorithms|binary\s+search|sort|sorting|stack|queue|linked\s+list|tree|graph|big\s*o|"
     r"pointer|pointers|struct|structs|malloc|memory|compiler|code|syntax|program|programs|programming|debug|error|exception|traceback|async|promise|git|"
@@ -82,44 +82,10 @@ def _is_general_academic_query(text: str) -> bool:
     return is_cs_fundamental_query(text) or bool(_ACADEMIC_GENERAL_KEYWORDS.search(text or ""))
 
 
-def _search_rag_documents(terms: list, limit: int = 2) -> list[dict]:
-    """Search active, approved, non-expired indexed RAG documents when KB records miss."""
-    from django.db.models import Q
-    from django.utils import timezone
-    from apps.knowledge_base.models import UploadedDocument
-
-    keywords = [t for t, _ in terms if len(t) >= 3][:6]
-    if not keywords:
-        return []
-    today = timezone.localdate()
-    docs = (
-        UploadedDocument.objects.filter(
-            status=UploadedDocument.DocStatus.PROCESSED,
-            approval_status=UploadedDocument.ApprovalStatus.APPROVED,
-            is_archived=False,
-        )
-        .filter(Q(valid_until__isnull=True) | Q(valid_until__gte=today))
-        .filter(Q(effective_from__isnull=True) | Q(effective_from__lte=today))
-        .order_by("-updated_at")[:25]
-    )
-    scored = []
-    for doc in docs:
-        hay = f"{doc.title}\n{doc.extracted_text}".lower()
-        hits = sum(1 for kw in keywords if kw.lower() in hay)
-        if hits > 0:
-            scored.append((hits, doc))
-    scored.sort(key=lambda row: row[0], reverse=True)
-    return [
-        {
-            "title": d.title,
-            "kind": "rag_document",
-            "id": d.id,
-            "source_name": f"Indexed Document: {d.title}",
-            "department": d.course.name if d.course else "Knowledge Base",
-            "text": d.extracted_text[:2800],
-        }
-        for _, d in scored[:limit]
-    ]
+def _search_rag_documents(terms: list, *, user=None, query_text: str = "", limit: int = 3) -> list[dict]:
+    """Search active, approved, non-expired indexed PDF/Document chunks."""
+    q = (query_text or "").strip() or " ".join(t for t, _ in terms)
+    return search_document_chunks(q, user=user, limit=limit)
 
 
 def _builtin_inline_quiz(topic: str) -> str:
@@ -498,7 +464,126 @@ def _fallback_reply(lang, cfg, **kwargs) -> Reply:
     return Reply(text, band="very_low", escalation=True, language=lang, **kwargs)
 
 
-def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
+def _build_chunk_refs(doc_chunks: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Build sanitized AI prompt sources and client citation refs from DocumentChunk hits."""
+    context_sources, refs = [], []
+    for idx, ch in enumerate(doc_chunks, start=1):
+        clean, _ = injection.sanitize_source_text(ch["text"][:3200])
+        refs.append(
+            {
+                "kind": "rag_document",
+                "public_id": ch.get("public_id", ""),
+                "title": ch["title"],
+                "page_number": ch.get("page_number", 1),
+                "campus": ch.get("campus", "ALL"),
+                "source_name": ch.get("source_name") or f"{ch['title']} (Page {ch.get('page_number', 1)})",
+                "department": ch.get("department", "Knowledge Base"),
+                "verified_date": ch.get("verified_date") or None,
+                "category": ch.get("category") or "rag",
+            }
+        )
+        context_sources.append(
+            {
+                "id": f"D{idx}",
+                "title": _attr(ch["title"]),
+                "page_number": ch.get("page_number", 1),
+                "campus": _attr(ch.get("campus", "ALL")),
+                "department": _attr(ch.get("department", "")),
+                "verified": ch.get("verified_date") or "",
+                "text": clean,
+            }
+        )
+    return context_sources, refs
+
+
+def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc_chunks, faq_chosen=None) -> Reply:
+    """Answer directly from top digested Knowledge Base PDF chunks (with optional strong FAQ context)."""
+    context_sources, refs = _build_chunk_refs(doc_chunks[:3])
+    if faq_chosen:
+        for idx, (_, kind, record) in enumerate(faq_chosen[:1], start=len(context_sources) + 1):
+            clean, _ = injection.sanitize_source_text(text_of(record)[:2500])
+            ref = source_ref(record, kind)
+            refs.append(ref)
+            context_sources.append(
+                {
+                    "id": f"S{idx}",
+                    "title": _attr(title_of(record)),
+                    "department": _attr(ref["department"]),
+                    "verified": ref["verified_date"] or "",
+                    "text": clean,
+                }
+            )
+
+    top_doc = doc_chunks[0]
+    top_score = float(top_doc.get("score") or 0.75)
+    meta = {"rag_doc": True, "retrieved": len(doc_chunks)}
+
+    provider = get_provider(cfg)
+    if not isinstance(provider, FallbackProvider):
+        system_prompt = (
+            (cfg.system_prompt or DEFAULT_SYSTEM_PROMPT)
+            + "\n\nWhen answering from uploaded Knowledge Base PDFs or circulars, cite the exact document title and page number."
+        )
+        cohort_ctx = _student_cohort_context(session)
+        if cohort_ctx:
+            system_prompt = f"{system_prompt}\n\n{cohort_ctx}"
+        messages = [
+            {"role": "user" if m.sender == ChatMessage.Sender.USER else "assistant", "content": m.content[:2000]}
+            for m in history
+        ] + [{"role": "user", "content": text}]
+        started = time.monotonic()
+        try:
+            resp = provider.generate_response(
+                messages,
+                {
+                    "system_prompt": system_prompt,
+                    "sources": context_sources,
+                    "language": lang,
+                    "temperature": cfg.temperature,
+                    "max_tokens": cfg.max_response_tokens,
+                },
+            )
+            _log_call(provider, session, ok=True, response=resp, started=started)
+            allowed_blobs = [s["text"] for s in context_sources] + [
+                f"{s['title']} Page {s.get('page_number', '')} 1999 https://www.ku.ac.ug https://eportal.ku.ac.ug"
+                for s in context_sources
+            ]
+            if injection.output_is_safe(resp.text, system_prompt) and grounding.check_answer(resp.text, allowed_blobs, text).ok:
+                return Reply(
+                    resp.text,
+                    intent=ENQUIRY,
+                    band="high",
+                    score=top_score,
+                    grounded=True,
+                    sources=refs,
+                    topic=top_doc["title"][:200],
+                    provider=provider.name,
+                    language=lang,
+                    meta=meta,
+                )
+        except ProviderError as exc:
+            _log_call(provider, session, ok=False, error_kind=exc.kind, started=started)
+
+    # Deterministic grounded excerpt fallback combining up to top 2 matching PDF pages
+    excerpts = []
+    for ch in doc_chunks[:2]:
+        excerpts.append(f"**{ch['title']} (Page {ch.get('page_number', 1)})**\n{extract_text(ch['text'], limit=1100)}")
+    fallback_body = "\n\n".join(excerpts)
+    return Reply(
+        fallback_body,
+        intent=ENQUIRY,
+        band="high",
+        score=top_score,
+        grounded=True,
+        sources=refs,
+        topic=top_doc["title"][:200],
+        provider="fallback",
+        language=lang,
+        meta=meta,
+    )
+
+
+def _answer_enquiry(session, user_message, text, lang, cfg, use_cache, *, pre_chunks=None) -> Reply:
     history = _history(session, user_message, cfg.history_turns)
     current = grounding.significant_terms(text)
     followup = is_followup(text, current)
@@ -514,33 +599,17 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
         return Reply(canned.CLARIFY[lang], language=lang, meta={"followup": True, "needs_context": True})
 
     query = " ".join(t for t, _ in terms)
+    user_obj = getattr(session, "user", None)
+    doc_chunks = pre_chunks if pre_chunks is not None else search_document_chunks(
+        f"{text} {query}".strip(), user=user_obj, limit=4
+    )
     hits, used_language = search_public(query, language=lang, limit=4), lang
     if not hits and lang != "en":
         hits = search_public(query, language="en", limit=4)
         used_language = "en" if hits else lang
     if not hits:
-        rag_docs = _search_rag_documents(terms)
-        if rag_docs:
-            provider = get_provider(cfg)
-            snippet = extract_text(rag_docs[0]["text"], limit=900)
-            refs = [{"kind": "rag_document", "title": rag_docs[0]["title"], "source_name": rag_docs[0]["source_name"], "department": rag_docs[0]["department"], "category": "rag"}]
-            if not isinstance(provider, FallbackProvider):
-                try:
-                    resp = provider.generate_response(
-                        [{"role": "user", "content": text}],
-                        {
-                            "system_prompt": cfg.system_prompt or DEFAULT_SYSTEM_PROMPT,
-                            "sources": rag_docs,
-                            "language": lang,
-                            "temperature": cfg.temperature,
-                            "max_tokens": cfg.max_response_tokens,
-                        },
-                    )
-                    _log_call(provider, session, ok=True, response=resp)
-                    return Reply(resp.text, intent=ENQUIRY, band="high", score=0.9, grounded=True, sources=refs, topic=rag_docs[0]["title"][:200], provider=provider.name, language=lang, meta={"rag_doc": True})
-                except ProviderError as exc:
-                    _log_call(provider, session, ok=False, error_kind=exc.kind)
-            return Reply(snippet, intent=ENQUIRY, band="medium", score=0.7, grounded=True, sources=refs, topic=rag_docs[0]["title"][:200], provider="fallback", language=lang, meta={"rag_doc": True})
+        if doc_chunks:
+            return _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc_chunks)
         ku_fact = _builtin_ku_institutional_reply(text)
         if ku_fact:
             return Reply(
@@ -567,6 +636,10 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache) -> Reply:
         key=lambda row: row[0], reverse=True,
     )
     top_score, top_kind, top = scored[0]
+    if doc_chunks and doc_chunks[0]["score"] >= max(cfg.threshold_low, top_score - 0.1):
+        strong_faqs = [row for row in scored[:2] if row[0] >= cfg.threshold_medium]
+        return _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc_chunks, faq_chosen=strong_faqs)
+
     band = grounding.band_for(top_score, cfg.threshold_high, cfg.threshold_medium, cfg.threshold_low)
     meta = {"followup": followup, "retrieved": len(hits)}
 
@@ -730,6 +803,9 @@ def _build_reply(session, user_message, text, lang, cfg, use_cache) -> Reply:
     if is_cs_fundamental_query(text) and not any(
         ku in (text or "").lower() for ku in ("kampala university", "tuition", "bursar", "ggaba", "luwero", "jinja", "masaka", "mutundwe")
     ):
+        pdf_hits = search_document_chunks(text, user=getattr(session, "user", None), limit=4)
+        if pdf_hits and pdf_hits[0]["score"] >= max(0.35, cfg.threshold_medium):
+            return _answer_enquiry(session, user_message, text, lang, cfg, use_cache, pre_chunks=pdf_hits)
         return _answer_cs_tutor(session, user_message, text, lang, cfg)
     return _answer_enquiry(session, user_message, text, lang, cfg, use_cache)
 

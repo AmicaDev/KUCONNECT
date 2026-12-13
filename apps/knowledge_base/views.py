@@ -272,38 +272,41 @@ class DocumentUploadView(APIView):
     permission_classes = [IsKnowledgeManager]
 
     def post(self, request):
-        title = request.data.get("title", "").strip() or "Uploaded University Document"
-        raw_text = request.data.get("text", "")
-        file_obj = request.FILES.get("file")
-
-        if file_obj:
-            content_type = file_obj.content_type
-            size = file_obj.size
-            if not raw_text:
-                try:
-                    raw_text = file_obj.read().decode("utf-8", errors="ignore")
-                except Exception:
-                    raw_text = ""
-        else:
-            content_type = "text/plain"
-            size = len(raw_text.encode("utf-8"))
-
-        from .document_parser import chunk_document_text
+        from .document_parser import digest_uploaded_document
         from .models import UploadedDocument
         from .serializers import UploadedDocumentSerializer
 
-        chunks = chunk_document_text(raw_text)
+        file_obj = request.FILES.get("file")
+        title = (request.data.get("title") or "").strip()
+        if not title and file_obj:
+            title = file_obj.name[:200]
+        title = title or "Uploaded University Document"
+        raw_text = (request.data.get("text") or request.data.get("extracted_text") or "").strip()
+        campus = _normalize_doc_campus(request.data.get("campus"))
+        category_name = (request.data.get("category_name") or "").strip()[:100]
+
+        content_type = getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain"
+        size = file_obj.size if file_obj else len(raw_text.encode("utf-8"))
+
         doc = UploadedDocument.objects.create(
-            title=title,
+            title=title[:200],
             file=file_obj,
             extracted_text=raw_text,
-            chunk_count=len(chunks),
+            chunk_count=0,
             file_size_bytes=size,
-            content_type=content_type,
-            status=UploadedDocument.DocStatus.PROCESSED if raw_text else UploadedDocument.DocStatus.PENDING,
+            content_type=content_type or "text/plain",
+            campus=campus,
+            category_name=category_name,
+            status=UploadedDocument.DocStatus.PENDING,
             uploaded_by=request.user,
         )
-        return ok(UploadedDocumentSerializer(doc).data, "Document uploaded and parsed", status=201)
+        digest_uploaded_document(doc, manual_text=raw_text)
+        msg = (
+            f"Document digested ({doc.page_count} page(s), {doc.chunk_count} chunk(s))"
+            if doc.status == UploadedDocument.DocStatus.READY
+            else f"Document uploaded with extraction issue: {doc.error_message}"
+        )
+        return ok(UploadedDocumentSerializer(doc).data, msg, status=201)
 
 
 class DocumentListView(generics.ListAPIView):
@@ -488,6 +491,13 @@ def _parse_iso_date(val):
         return None
 
 
+def _normalize_doc_campus(val) -> str:
+    raw = (val or "").strip()
+    if not raw or raw.lower() in ("all", "all campuses", "kampala university"):
+        return "ALL"
+    return raw[:60]
+
+
 def _serialize_rag_doc(doc):
     from django.utils import timezone
 
@@ -506,6 +516,10 @@ def _serialize_rag_doc(doc):
         "version": doc.version,
         "revision_history": (doc.revision_history or [])[-10:],
         "department_scope": doc.department_scope or "",
+        "campus": doc.campus or "ALL",
+        "category_name": doc.category_name or "",
+        "page_count": doc.page_count or 0,
+        "error_message": doc.error_message or "",
         "institution_type": doc.institution_type,
         "course_id": doc.course_id,
         "course_code": doc.course.code if doc.course else "",
@@ -552,6 +566,7 @@ class RagDocumentManageView(APIView):
         return ok([_serialize_rag_doc(d) for d in qs[:80]])
 
     def post(self, request):
+        from .document_parser import digest_uploaded_document
         from .models import UploadedDocument
 
         title = (request.data.get("title") or "").strip()[:200]
@@ -565,34 +580,29 @@ class RagDocumentManageView(APIView):
         effective_from = _parse_iso_date(request.data.get("effective_from"))
         valid_until = _parse_iso_date(request.data.get("valid_until"))
         department_scope = (request.data.get("department_scope") or "").strip()[:120]
+        campus = _normalize_doc_campus(request.data.get("campus"))
+        category_name = (request.data.get("category_name") or "").strip()[:100]
         course_id = request.data.get("course_id") or None
         file_obj = request.FILES.get("file")
 
-        if file_obj and not raw_text:
-            try:
-                raw_bytes = file_obj.read()
-                raw_text = raw_bytes.decode("utf-8", errors="ignore").strip()
-                file_obj.seek(0)
-            except Exception:
-                raw_text = ""
-            if not title:
-                title = file_obj.name[:200]
+        if file_obj and not title:
+            title = file_obj.name.rsplit(".", 1)[0][:200] or file_obj.name[:200]
 
         if not title:
             return Response({"success": False, "message": "Document title is required."}, status=400)
         if not raw_text and not file_obj:
             return Response({"success": False, "message": "Provide document text or upload a file."}, status=400)
 
-        text_len = len(raw_text)
-        chunk_count = max(1, (text_len // 450) + (1 if text_len % 450 else 0)) if raw_text else 1
         doc = UploadedDocument.objects.create(
             title=title,
             file=file_obj,
             extracted_text=raw_text,
-            chunk_count=chunk_count,
+            chunk_count=0,
             file_size_bytes=file_obj.size if file_obj else len(raw_text.encode("utf-8")),
             content_type=getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain",
-            status=UploadedDocument.DocStatus.PROCESSED,
+            campus=campus,
+            category_name=category_name,
+            status=UploadedDocument.DocStatus.PENDING,
             approval_status=approval_status,
             effective_from=effective_from,
             valid_until=valid_until,
@@ -601,19 +611,34 @@ class RagDocumentManageView(APIView):
             course_id=course_id,
             uploaded_by=request.user,
         )
+        digest_uploaded_document(doc, manual_text=raw_text)
+
         notified = 0
-        if approval_status == "APPROVED" and str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes"):
-            notified = _notify_students_knowledge_activated(doc.title, f"New official Kampala University update '{doc.title}' is now live in KUCONNECT AI.")
+        if (
+            doc.status == UploadedDocument.DocStatus.READY
+            and approval_status == "APPROVED"
+            and str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes")
+        ):
+            notified = _notify_students_knowledge_activated(
+                doc.title, f"New official Kampala University update '{doc.title}' is now live in KUCONNECT AI."
+            )
         payload = _serialize_rag_doc(doc)
         payload["notified_students"] = notified
-        return ok(payload, "RAG document uploaded and indexed", status=201)
+        msg = (
+            f"Document uploaded and indexed ({doc.page_count} page(s), {doc.chunk_count} chunk(s))"
+            if doc.status == UploadedDocument.DocStatus.READY
+            else f"Upload saved, but text digestion failed: {doc.error_message}"
+        )
+        return ok(payload, msg, status=201)
 
     def patch(self, request, pk):
         from django.utils import timezone
+        from .document_parser import digest_uploaded_document
         from .models import UploadedDocument
 
         doc = generics.get_object_or_404(UploadedDocument, pk=pk)
         content_changed = False
+        manual_override = None
         prev_snapshot = {
             "version": doc.version,
             "title": doc.title,
@@ -633,8 +658,7 @@ class RagDocumentManageView(APIView):
             txt = (request.data.get("extracted_text") or request.data.get("content") or "").strip()
             if txt != doc.extracted_text:
                 doc.extracted_text = txt
-                doc.chunk_count = max(1, (len(txt) // 450) + 1) if txt else 0
-                doc.status = UploadedDocument.DocStatus.PROCESSED
+                manual_override = txt
                 content_changed = True
         if "effective_from" in request.data:
             doc.effective_from = _parse_iso_date(request.data.get("effective_from"))
@@ -642,6 +666,10 @@ class RagDocumentManageView(APIView):
             doc.valid_until = _parse_iso_date(request.data.get("valid_until"))
         if "department_scope" in request.data:
             doc.department_scope = (request.data.get("department_scope") or "").strip()[:120]
+        if "campus" in request.data:
+            doc.campus = _normalize_doc_campus(request.data.get("campus"))
+        if "category_name" in request.data:
+            doc.category_name = (request.data.get("category_name") or "").strip()[:100]
         if "approval_status" in request.data:
             st = str(request.data["approval_status"]).strip().upper()
             if st in ("DRAFT", "PENDING_APPROVAL", "APPROVED", "ARCHIVED"):
@@ -653,8 +681,6 @@ class RagDocumentManageView(APIView):
 
         action_name = (request.data.get("action") or "").strip().lower()
         if action_name == "reindex":
-            doc.chunk_count = max(1, (len(doc.extracted_text or "") // 450) + 1)
-            doc.status = UploadedDocument.DocStatus.PROCESSED
             doc.is_archived = False
         elif action_name == "approve":
             doc.approval_status = UploadedDocument.ApprovalStatus.APPROVED
@@ -669,6 +695,11 @@ class RagDocumentManageView(APIView):
             doc.version = (doc.version or 1) + 1
 
         doc.save()
+        if action_name == "reindex":
+            digest_uploaded_document(doc, manual_text="" if doc.file else (doc.extracted_text or ""))
+        elif manual_override is not None:
+            digest_uploaded_document(doc, manual_text=manual_override)
+
         notified = 0
         if action_name == "approve" and str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes"):
             notified = _notify_students_knowledge_activated(doc.title, f"Official Kampala University policy '{doc.title}' has been verified and activated in KUCONNECT AI.")
@@ -683,6 +714,49 @@ class RagDocumentManageView(APIView):
         doc.is_archived = True
         doc.save(update_fields=["is_archived", "updated_at"])
         return ok(_serialize_rag_doc(doc), "RAG document archived")
+
+
+class RagReindexAllView(APIView):
+    """Re-digest and re-chunk all non-archived UploadedDocument records from their stored file streams."""
+
+    permission_classes = [IsKnowledgeManager]
+
+    def post(self, request):
+        from .document_parser import digest_uploaded_document
+        from .models import UploadedDocument
+
+        include_archived = str(request.data.get("include_archived", "")).lower() in ("1", "true", "yes")
+        qs = UploadedDocument.objects.all()
+        if not include_archived:
+            qs = qs.filter(is_archived=False)
+        results = []
+        ready_count = 0
+        failed_count = 0
+        for doc in qs.order_by("id"):
+            digest_uploaded_document(doc)
+            if doc.status == UploadedDocument.DocStatus.READY:
+                ready_count += 1
+            else:
+                failed_count += 1
+            results.append(
+                {
+                    "id": doc.id,
+                    "title": doc.title,
+                    "status": doc.status,
+                    "page_count": doc.page_count,
+                    "chunk_count": doc.chunk_count,
+                    "error_message": doc.error_message,
+                }
+            )
+        return ok(
+            {
+                "total": len(results),
+                "ready": ready_count,
+                "failed": failed_count,
+                "results": results,
+            },
+            f"Re-digested {len(results)} document(s): {ready_count} ready, {failed_count} failed.",
+        )
 
 
 class RagGenerateQuizBankView(APIView):
@@ -894,25 +968,50 @@ class BotAnswerSandboxView(APIView):
 
         doc_title = "Draft Sandbox Document"
         source_text = draft_text
+        chunk_rows = []
         if doc_id:
             doc = generics.get_object_or_404(UploadedDocument, pk=doc_id)
             doc_title = doc.title
             source_text = doc.extracted_text or draft_text
+            chunk_rows = list(doc.chunks.all().order_by("chunk_index"))
 
-        if not source_text:
+        if not source_text and not chunk_rows:
             return Response({"success": False, "message": "Select a document or paste draft policy text to test."}, status=400)
 
         q_terms = [w.lower() for w in re.findall(r"[a-zA-Z0-9]{3,}", question)]
-        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", source_text) if s.strip()]
-        scored = []
-        for s in sentences:
-            low = s.lower()
-            hits = sum(1 for t in q_terms if t in low)
-            scored.append((hits, s))
-        scored.sort(key=lambda row: row[0], reverse=True)
-        top_hits = [s for h, s in scored[:3] if h > 0]
-        matched_excerpt = " ".join(top_hits) if top_hits else " ".join(sentences[:2])
-        confidence = round(min(1.0, (scored[0][0] / max(1, len(q_terms)))) if scored else 0.0, 2)
+        if chunk_rows:
+            scored_chunks = []
+            for ch in chunk_rows:
+                low = (ch.normalized_content or ch.content).lower()
+                hits = sum(1 for t in q_terms if t in low)
+                scored_chunks.append((hits, ch))
+            scored_chunks.sort(key=lambda row: row[0], reverse=True)
+            top_chunks = [ch for h, ch in scored_chunks[:2] if h > 0]
+            if top_chunks:
+                matched_excerpt = "\n\n".join(
+                    f"[Page {ch.page_number}] {ch.content[:700]}" for ch in top_chunks
+                )
+            else:
+                matched_excerpt = f"[Page {chunk_rows[0].page_number}] {chunk_rows[0].content[:700]}"
+            top_hit_count = scored_chunks[0][0]
+            confidence = round(min(1.0, (top_hit_count / max(1, len(q_terms)))), 2)
+            has_hits = bool(top_chunks)
+            context_snippet = "\n\n".join(
+                f"[Page {ch.page_number}]\n{ch.content[:1400]}" for ch in (top_chunks or chunk_rows[:2])
+            )
+        else:
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", source_text) if s.strip()]
+            scored = []
+            for s in sentences:
+                low = s.lower()
+                hits = sum(1 for t in q_terms if t in low)
+                scored.append((hits, s))
+            scored.sort(key=lambda row: row[0], reverse=True)
+            top_hits = [s for h, s in scored[:3] if h > 0]
+            matched_excerpt = " ".join(top_hits) if top_hits else " ".join(sentences[:2])
+            confidence = round(min(1.0, (scored[0][0] / max(1, len(q_terms)))) if scored else 0.0, 2)
+            has_hits = bool(top_hits)
+            context_snippet = source_text[:3000]
 
         preview_answer = ""
         provider_used = "sandbox-grounding"
@@ -921,9 +1020,9 @@ class BotAnswerSandboxView(APIView):
         if not isinstance(provider, FallbackProvider):
             try:
                 resp = provider.generate_response(
-                    [{"role": "user", "content": f"Policy Document ({doc_title}):\n{source_text[:3000]}\n\nStudent Question: {question}"}],
+                    [{"role": "user", "content": f"Policy Document ({doc_title}):\n{context_snippet}\n\nStudent Question: {question}"}],
                     {
-                        "system_prompt": "You are testing a draft Kampala University policy document in sandbox mode. Answer strictly from the provided policy text and cite key facts.",
+                        "system_prompt": "You are testing a draft Kampala University policy document in sandbox mode. Answer strictly from the provided policy text and cite key facts and page numbers.",
                         "sources": [],
                         "language": "en",
                         "temperature": 0.1,
@@ -936,7 +1035,7 @@ class BotAnswerSandboxView(APIView):
                 pass
 
         if not preview_answer:
-            if top_hits:
+            if has_hits:
                 preview_answer = f"Based on **{doc_title}**:\n\n{matched_excerpt}"
             else:
                 preview_answer = f"No direct term overlap found in **{doc_title}**. Consider adding clearer keywords or FAQ phrasing for: \"{question}\"."

@@ -89,6 +89,17 @@ def server_error(request):
     return JsonResponse({"success": False, "message": "Internal server error"}, status=500)
 
 
+def _attach_frontend_cache_headers(resp, rel_path: str):
+    norm = (rel_path or "").strip("/").lower()
+    if norm in ("", "index.html", "sw.js", "manifest.json"):
+        resp["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    elif norm.startswith("assets/"):
+        resp["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif norm.startswith("images/"):
+        resp["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
 def serve_frontend(request, path=""):
     """Serves compiled React/Vite frontend assets (frontend/dist) and SPA routes."""
     from django.views.static import serve
@@ -106,14 +117,14 @@ def serve_frontend(request, path=""):
             if not target.is_relative_to(base_dir):
                 return HttpResponseNotFound("Not found")
             if target.exists() and target.is_file():
-                return serve(request, clean_path, document_root=base_dir)
+                return _attach_frontend_cache_headers(serve(request, clean_path, document_root=base_dir), clean_path)
         if clean_path.startswith(("assets/", "images/")):
             return HttpResponseNotFound("Asset not found")
 
     react_entry = fe_dist / "index.html"
     if react_entry.exists():
-        return serve(request, "index.html", document_root=fe_dist)
-    return serve(request, "index.html", document_root=fe_root)
+        return _attach_frontend_cache_headers(serve(request, "index.html", document_root=fe_dist), "index.html")
+    return _attach_frontend_cache_headers(serve(request, "index.html", document_root=fe_root), "index.html")
 
 
 def _serialize_slide(slide: HomeSlide) -> dict:
@@ -128,17 +139,54 @@ def _serialize_slide(slide: HomeSlide) -> dict:
     }
 
 
-def _site_appearance_payload() -> dict:
-    cfg = SiteConfig.load()
-    slides = list(HomeSlide.objects.filter(is_active=True).order_by("order", "id")[:6])
+SITE_APPEARANCE_CACHE_KEY = "ku:site_appearance:v1"
+
+
+def _default_site_appearance_payload() -> dict:
     return {
-        "hero_slideshow_enabled": cfg.hero_slideshow_enabled,
-        "hero_slide_interval_ms": cfg.hero_slide_interval_ms,
-        "message_retention_days": cfg.message_retention_days,
-        "marquee_text": cfg.marquee_text or "",
-        "marquee_active": bool(cfg.marquee_active and (cfg.marquee_text or "").strip()),
-        "slides": [_serialize_slide(s) for s in slides if s.image or s.image_url],
+        "hero_slideshow_enabled": False,
+        "hero_slide_interval_ms": 5000,
+        "message_retention_days": 365,
+        "marquee_text": "",
+        "marquee_active": False,
+        "slides": [],
     }
+
+
+def _invalidate_site_appearance_cache() -> None:
+    try:
+        cache.delete(SITE_APPEARANCE_CACHE_KEY)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _site_appearance_payload() -> dict:
+    try:
+        cached = cache.get(SITE_APPEARANCE_CACHE_KEY)
+        if isinstance(cached, dict):
+            return cached
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        cfg = SiteConfig.load()
+        slides = list(HomeSlide.objects.filter(is_active=True).order_by("order", "id")[:6])
+        payload = {
+            "hero_slideshow_enabled": cfg.hero_slideshow_enabled,
+            "hero_slide_interval_ms": cfg.hero_slide_interval_ms,
+            "message_retention_days": cfg.message_retention_days,
+            "marquee_text": cfg.marquee_text or "",
+            "marquee_active": bool(cfg.marquee_active and (cfg.marquee_text or "").strip()),
+            "slides": [_serialize_slide(s) for s in slides if s.image or s.image_url],
+        }
+        try:
+            cache.set(SITE_APPEARANCE_CACHE_KEY, payload, timeout=60)
+        except Exception:  # noqa: BLE001
+            pass
+        return payload
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not load site appearance; returning safe defaults")
+        return _default_site_appearance_payload()
 
 
 class SiteAppearanceView(APIView):
@@ -161,6 +209,7 @@ class SiteAppearanceView(APIView):
                 pass
         cfg.updated_by = request.user
         cfg.save()
+        _invalidate_site_appearance_cache()
         audit.record("admin.site_appearance_updated", actor=request.user, new={"hero_slideshow_enabled": cfg.hero_slideshow_enabled}, request=request)
         return ok(_site_appearance_payload(), "Home page appearance updated")
 
@@ -192,6 +241,7 @@ class HomeSlideManageView(APIView):
             is_active=True,
         )
         audit.record("admin.home_slide_added", actor=request.user, obj=slide, request=request)
+        _invalidate_site_appearance_cache()
         return ok(_site_appearance_payload(), "Home slide added", status=201)
 
     def delete(self, request, pk):
@@ -199,6 +249,7 @@ class HomeSlideManageView(APIView):
         if slide.image:
             slide.image.delete(save=False)
         slide.delete()
+        _invalidate_site_appearance_cache()
         audit.record("admin.home_slide_deleted", actor=request.user, previous={"id": pk}, request=request)
         return ok(_site_appearance_payload(), "Home slide removed")
 
@@ -510,6 +561,7 @@ class DeveloperMarqueeView(APIView):
             cfg.marquee_active = bool(request.data["marquee_active"])
         cfg.updated_by = request.user
         cfg.save()
+        _invalidate_site_appearance_cache()
         audit.record("developer.marquee_updated", actor=request.user, new={"active": cfg.marquee_active, "text": cfg.marquee_text}, request=request)
         return ok({"marquee_text": cfg.marquee_text, "marquee_active": cfg.marquee_active}, "Top marquee banner updated")
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -41,18 +41,33 @@ import { SettingsModal } from "./components/SettingsModal";
 import { ThreadListPane } from "./components/ThreadListPane";
 import UserFeedbackModal from "./components/UserFeedbackModal";
 import { DEFAULT_PREFS } from "./constants";
-import { AdminDashboard } from "./pages/AdminDashboard";
 import { AuthPage } from "./pages/AuthPage";
 import { ChatbotPage } from "./pages/ChatbotPage";
-import { DeveloperWorkspace } from "./pages/DeveloperWorkspace";
 import { HomePage } from "./pages/HomePage";
-import { KnowledgeAdminWorkspace } from "./pages/KnowledgeAdminWorkspace";
-import { ModeratorWorkspace } from "./pages/ModeratorWorkspace";
-import { ProfilePage } from "./pages/ProfilePage";
-import { QuizzesPage } from "./pages/QuizzesPage";
-import { StaffWorkspace } from "./pages/StaffWorkspace";
 import { playChime, speakText } from "./utils/audio";
-import { readBootCache, writeBootCache } from "./utils/pageControls";
+import { clearBootCache, readBootCache, writeBootCache } from "./utils/pageControls";
+
+const AdminDashboard = lazy(() =>
+  import("./pages/AdminDashboard").then((m) => ({ default: m.AdminDashboard }))
+);
+const DeveloperWorkspace = lazy(() =>
+  import("./pages/DeveloperWorkspace").then((m) => ({ default: m.DeveloperWorkspace }))
+);
+const KnowledgeAdminWorkspace = lazy(() =>
+  import("./pages/KnowledgeAdminWorkspace").then((m) => ({ default: m.KnowledgeAdminWorkspace }))
+);
+const ModeratorWorkspace = lazy(() =>
+  import("./pages/ModeratorWorkspace").then((m) => ({ default: m.ModeratorWorkspace }))
+);
+const ProfilePage = lazy(() =>
+  import("./pages/ProfilePage").then((m) => ({ default: m.ProfilePage }))
+);
+const QuizzesPage = lazy(() =>
+  import("./pages/QuizzesPage").then((m) => ({ default: m.QuizzesPage }))
+);
+const StaffWorkspace = lazy(() =>
+  import("./pages/StaffWorkspace").then((m) => ({ default: m.StaffWorkspace }))
+);
 
 function getDefaultHomeRoute(role) {
   if (role === "DEVELOPER") return "/developer";
@@ -198,26 +213,33 @@ export function App() {
   }, [prefs.theme]);
 
   const loadBootstrap = useCallback(async () => {
+    const failOpen = setTimeout(() => setAuthChecked(true), 3500);
     try {
       const sess = await api.getSession();
       if (!sess.authenticated) {
+        clearBootCache();
         setAuthenticated(false);
         setProfile(null);
         setAuthChecked(true);
         return null;
       }
       setAuthenticated(true);
-      const prof = await api.getProfile();
+      const prof = sess.profile || (await api.getProfile());
       setProfile(prof);
       setPrefs({ ...DEFAULT_PREFS, ...(prof.preferences || {}) });
+      setAuthChecked(true);
       if (["ADMIN", "SUPERADMIN"].includes(prof?.role)) {
         return prof;
       }
-      const threadList = await api.getThreads();
-      setThreads(threadList);
-      if (threadList.length > 0 && !activeThreadId) {
-        setActiveThreadId(threadList[0].id);
-      }
+      api
+        .getThreads()
+        .then((threadList) => {
+          setThreads(threadList);
+          if (threadList.length > 0 && !activeThreadId) {
+            setActiveThreadId(threadList[0].id);
+          }
+        })
+        .catch(() => {});
       api
         .getGroupInvites()
         .then(setGroupInvites)
@@ -247,6 +269,7 @@ export function App() {
       setAuthenticated(false);
       return null;
     } finally {
+      clearTimeout(failOpen);
       setAuthChecked(true);
     }
   }, [activeThreadId]);
@@ -433,6 +456,7 @@ export function App() {
 
   const handleLogoutConfirmed = async () => {
     await api.logout();
+    clearBootCache();
     setAuthenticated(false);
     setProfile(null);
     setThreads([]);
@@ -442,6 +466,27 @@ export function App() {
     setSettingsOpen(false);
     navigate("/login");
   };
+
+  const rawRoute = (route || "/").split("?")[0].replace(/\/+$/, "") || "/";
+  const cleanRoute = rawRoute === "/index.html" ? "/" : rawRoute;
+
+  // Public Home & Auth pages render immediately without waiting on session check
+  if (cleanRoute === "/" || cleanRoute === "/home") {
+    return <HomePage authenticated={authenticated} user={profile} onNavigate={navigate} />;
+  }
+
+  if (!authenticated && (cleanRoute === "/login" || cleanRoute === "/register" || cleanRoute === "/verify-email")) {
+    return (
+      <AuthPage
+        initialTab={cleanRoute === "/register" ? "signup" : "login"}
+        onNavigate={navigate}
+        onAuthSuccess={async () => {
+          const prof = await loadBootstrap();
+          navigate(getDefaultHomeRoute(prof?.role));
+        }}
+      />
+    );
+  }
 
   if (!authChecked) {
     return (
@@ -474,19 +519,14 @@ export function App() {
     );
   }
 
-  // Public Routes
-  if (route === "/" || route === "/home") {
-    return <HomePage authenticated={authenticated} user={profile} onNavigate={navigate} />;
-  }
-
-  if (route === "/login" || route === "/register" || route === "/verify-email") {
-    if (authenticated && route !== "/verify-email") {
+  if (cleanRoute === "/login" || cleanRoute === "/register" || cleanRoute === "/verify-email") {
+    if (authenticated && cleanRoute !== "/verify-email") {
       navigate(getDefaultHomeRoute(profile?.role));
       return null;
     }
     return (
       <AuthPage
-        initialTab={route === "/register" ? "signup" : "login"}
+        initialTab={cleanRoute === "/register" ? "signup" : "login"}
         onNavigate={navigate}
         onAuthSuccess={async () => {
           const prof = await loadBootstrap();
@@ -504,7 +544,7 @@ export function App() {
         onNavigate={navigate}
         onAuthSuccess={async () => {
           const prof = await loadBootstrap();
-          navigate(route && route !== "/" ? route : getDefaultHomeRoute(prof?.role));
+          navigate(cleanRoute && cleanRoute !== "/" ? cleanRoute : getDefaultHomeRoute(prof?.role));
         }}
       />
     );
@@ -515,11 +555,14 @@ export function App() {
   // Admin Control Center (strictly separate from regular user dashboard, read-only for chats)
   if (isAdmin) {
     return (
-      <AdminDashboard
-        profile={profile}
-        onProfileUpdated={setProfile}
-        onLogoutConfirmed={handleLogoutConfirmed}
-      />
+      <Suspense fallback={<div style={{ padding: "24px", textAlign: "center", color: "var(--text-muted)" }}>Loading workspace...</div>}>
+        <AdminDashboard
+          profile={profile}
+          onNavigate={navigate}
+          onProfileUpdated={setProfile}
+          onLogoutConfirmed={handleLogoutConfirmed}
+        />
+      </Suspense>
     );
   }
 
@@ -593,7 +636,7 @@ export function App() {
   };
 
   // Messenger Route
-  if (route === "/messages" || route === "/messager") {
+  if (cleanRoute === "/messages" || cleanRoute === "/messager") {
     const unreadTotal = threads.reduce((sum, t) => sum + (t.unread_count || 0), 0);
     const unreadThreadsCount = threads.filter((t) => !t.is_archived && (t.unread_count || 0) > 0).length;
     const markedCount = threads.filter((t) => !t.is_archived && t.is_marked).length;
@@ -895,6 +938,7 @@ export function App() {
           onProfileRefreshed={setProfile}
           onLogoutConfirmed={handleLogoutConfirmed}
           onAccountDeleted={() => {
+            clearBootCache();
             setAuthenticated(false);
             setProfile(null);
             setSettingsOpen(false);
@@ -1149,50 +1193,53 @@ export function App() {
           </div>
         )}
 
-        {route === "/developer" && profile?.role === "DEVELOPER" ? (
-          <DeveloperWorkspace profile={profile} onNavigate={navigate} onLogoutConfirmed={handleLogoutConfirmed} />
-        ) : route === "/studio" && ["STAFF", "LECTURER", "TEACHER"].includes(profile?.role) ? (
-          <StaffWorkspace profile={profile} onNavigate={navigate} />
-        ) : route === "/knowledge" && profile?.role === "KNOWLEDGE_ADMIN" ? (
-          <KnowledgeAdminWorkspace profile={profile} onNavigate={navigate} />
-        ) : route === "/moderation" && profile?.role === "MODERATOR" ? (
-          <ModeratorWorkspace profile={profile} onNavigate={navigate} />
-        ) : route === "/quizzes" ? (
-          <QuizzesPage
-            profile={profile}
-            initialQuiz={pendingQuiz}
-            onClearInitialQuiz={() => setPendingQuiz(null)}
-            onToast={showToast}
-          />
-        ) : route === "/profile" ? (
-          <ProfilePage
-            profile={profile}
-            prefs={prefs}
-            onProfileUpdated={setProfile}
-            onUpdatePrefs={handleUpdatePrefs}
-            onLogoutConfirmed={handleLogoutConfirmed}
-            onAccountDeleted={() => {
-              setAuthenticated(false);
-              setProfile(null);
-              navigate("/register");
-            }}
-          />
-        ) : (
-          <ChatbotPage
-            activeSessionId={activeChatSessionId}
-            prefs={prefs}
-            profile={profile}
-            onToast={showToast}
-            onOpenGeneratedQuiz={(quiz) => {
-              setPendingQuiz(quiz);
-              navigate("/quizzes");
-            }}
-            onSessionCreated={(publicId) => {
-              setActiveChatSessionId(publicId);
-              refreshChatSessions();
-            }}
-          />
-        )}
+        <Suspense fallback={<div style={{ padding: "24px", textAlign: "center", color: "var(--text-muted)" }}>Loading workspace...</div>}>
+          {cleanRoute === "/developer" && profile?.role === "DEVELOPER" ? (
+            <DeveloperWorkspace profile={profile} onNavigate={navigate} onLogoutConfirmed={handleLogoutConfirmed} />
+          ) : cleanRoute === "/studio" && ["STAFF", "LECTURER", "TEACHER"].includes(profile?.role) ? (
+            <StaffWorkspace profile={profile} onNavigate={navigate} />
+          ) : cleanRoute === "/knowledge" && profile?.role === "KNOWLEDGE_ADMIN" ? (
+            <KnowledgeAdminWorkspace profile={profile} onNavigate={navigate} />
+          ) : cleanRoute === "/moderation" && profile?.role === "MODERATOR" ? (
+            <ModeratorWorkspace profile={profile} onNavigate={navigate} />
+          ) : cleanRoute === "/quizzes" ? (
+            <QuizzesPage
+              profile={profile}
+              initialQuiz={pendingQuiz}
+              onClearInitialQuiz={() => setPendingQuiz(null)}
+              onToast={showToast}
+            />
+          ) : cleanRoute === "/profile" ? (
+            <ProfilePage
+              profile={profile}
+              prefs={prefs}
+              onProfileUpdated={setProfile}
+              onUpdatePrefs={handleUpdatePrefs}
+              onLogoutConfirmed={handleLogoutConfirmed}
+              onAccountDeleted={() => {
+                clearBootCache();
+                setAuthenticated(false);
+                setProfile(null);
+                navigate("/register");
+              }}
+            />
+          ) : (
+            <ChatbotPage
+              activeSessionId={activeChatSessionId}
+              prefs={prefs}
+              profile={profile}
+              onToast={showToast}
+              onOpenGeneratedQuiz={(quiz) => {
+                setPendingQuiz(quiz);
+                navigate("/quizzes");
+              }}
+              onSessionCreated={(publicId) => {
+                setActiveChatSessionId(publicId);
+                refreshChatSessions();
+              }}
+            />
+          )}
+        </Suspense>
       </div>
 
       <SettingsModal
@@ -1206,6 +1253,7 @@ export function App() {
         onProfileRefreshed={setProfile}
         onLogoutConfirmed={handleLogoutConfirmed}
         onAccountDeleted={() => {
+          clearBootCache();
           setAuthenticated(false);
           setProfile(null);
           setSettingsOpen(false);

@@ -1,18 +1,55 @@
-"""Search over public knowledge only. The AI layer (Phase 6) calls search_public()."""
+"""Search over public knowledge and indexed RAG document chunks (PostgreSQL + SQLite)."""
 import operator
+import re
 from dataclasses import dataclass
 from functools import reduce
 
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
-from django.db.models import F
+from django.db import connection
+from django.db.models import F, Q
+from django.utils import timezone
 
-from .models import FAQ, KnowledgeArticle
+from .document_parser import digest_uploaded_document, is_binary_pdf_garbage
+from .models import FAQ, DocumentChunk, KnowledgeArticle, UploadedDocument
 from .text import normalize_text
 
 MAX_QUERY_LENGTH = 300
 MAX_OR_TERMS = 8
 FAQ_FIELDS = ("question", "keywords", "answer")
 ARTICLE_FIELDS = ("title", "summary", "content")
+
+_CAMPUS_KEYWORDS = {
+    "ggaba": "Ggaba",
+    "luwero": "Luwero",
+    "luweero": "Luwero",
+    "jinja": "Jinja",
+    "masaka": "Masaka",
+    "mutundwe": "Mutundwe",
+}
+
+_RAG_SYNONYMS = {
+    "fee": ("tuition", "fees", "ugx", "payment", "bursar"),
+    "fees": ("tuition", "fee", "ugx", "payment", "bursar"),
+    "tuition": ("fees", "fee", "ugx", "payment"),
+    "timetable": ("schedule", "time", "venue", "room", "lecture", "exam"),
+    "timetables": ("schedule", "timetable", "venue", "room"),
+    "schedule": ("timetable", "venue", "room", "day"),
+    "retake": ("supplementary", "resit", "repeat"),
+    "exam": ("examination", "timetable", "permit", "marks"),
+    "exams": ("examination", "timetable", "permit", "marks"),
+    "circular": ("notice", "memo", "announcement", "senate"),
+}
+
+_PRIVILEGED_ROLES = frozenset({
+    "ADMIN",
+    "SUPERADMIN",
+    "KNOWLEDGE_ADMIN",
+    "DEVELOPER",
+    "MODERATOR",
+    "STAFF",
+    "LECTURER",
+    "TEACHER",
+})
 
 
 @dataclass(frozen=True)
@@ -28,7 +65,7 @@ def _config(language) -> str:
     return "english" if language in (None, "", "en") else "simple"
 
 
-def _ranked(base, fields, query, config, language, category, limit):
+def _ranked_postgres(base, fields, query, config, language, category, limit):
     qs = base
     if language:
         qs = qs.filter(language=language)
@@ -44,40 +81,248 @@ def _ranked(base, fields, query, config, language, category, limit):
     )
 
 
-def _collect(query, config, wanted, language, category, limit, kinds, strict):
+def _ranked_sqlite(base, fields, terms, language, category, limit, require_all: bool):
+    qs = base
+    if language:
+        qs = qs.filter(language=language)
+    if category:
+        qs = qs.filter(category__slug=category)
+    if terms:
+        term_filters = []
+        for term in terms:
+            per_field = reduce(operator.or_, [Q(**{f"{f}__icontains": term}) for f in fields])
+            term_filters.append(per_field)
+        combined = reduce(operator.and_ if require_all else operator.or_, term_filters)
+        qs = qs.filter(combined)
+    candidates = list(qs.select_related("category", "source")[: limit * 6])
+    scored = []
+    for record in candidates:
+        blob = " ".join(str(getattr(record, f, "") or "") for f in fields).lower()
+        hits = sum(1 for t in terms if t in blob)
+        if hits > 0:
+            record.rank = round(hits / max(1, len(terms)), 4)
+            scored.append(record)
+    scored.sort(key=lambda r: r.rank, reverse=True)
+    return scored[:limit]
+
+
+def _collect_postgres(query, config, wanted, language, category, limit, kinds, strict):
     hits = []
     if "faq" in kinds:
-        for record in _ranked(FAQ.objects.public(), FAQ_FIELDS, query, config, language, category, limit):
+        for record in _ranked_postgres(FAQ.objects.public(), FAQ_FIELDS, query, config, language, category, limit):
             boost = 1.0 if record.question_normalized == wanted else 0.0
             hits.append(Hit("faq", record, float(record.rank) + boost + min(record.priority, 100) / 10000, strict))
     if "article" in kinds:
-        for record in _ranked(KnowledgeArticle.objects.public(), ARTICLE_FIELDS, query, config,
-                              language, category, limit):
+        for record in _ranked_postgres(
+            KnowledgeArticle.objects.public(), ARTICLE_FIELDS, query, config, language, category, limit
+        ):
+            boost = 1.0 if normalize_text(record.title) == wanted else 0.0
+            hits.append(Hit("article", record, float(record.rank) + boost, strict))
+    return hits
+
+
+def _collect_sqlite(terms, wanted, language, category, limit, kinds, strict):
+    hits = []
+    if "faq" in kinds:
+        for record in _ranked_sqlite(FAQ.objects.public(), FAQ_FIELDS, terms, language, category, limit, strict):
+            boost = 1.0 if record.question_normalized == wanted else 0.0
+            hits.append(Hit("faq", record, float(record.rank) + boost + min(record.priority, 100) / 10000, strict))
+    if "article" in kinds:
+        for record in _ranked_sqlite(
+            KnowledgeArticle.objects.public(), ARTICLE_FIELDS, terms, language, category, limit, strict
+        ):
             boost = 1.0 if normalize_text(record.title) == wanted else 0.0
             hits.append(Hit("article", record, float(record.rank) + boost, strict))
     return hits
 
 
 def search_public(query, *, language=None, category=None, limit=5, kinds=("faq", "article")) -> list[Hit]:
-    """Return the best published, verified, current records for a question.
-
-    First every term must match. If nothing does, any significant term may match (strict=False),
-    so callers can apply a stricter confidence threshold to those weaker hits.
-    """
+    """Return the best published, verified, current records for a question (PostgreSQL + SQLite)."""
     query = (query or "").replace("\x00", "").strip()[:MAX_QUERY_LENGTH]  # PostgreSQL rejects NUL
     wanted = normalize_text(query)
     if len(wanted) < 2:
         return []
-    config = _config(language)
 
-    strict_query = SearchQuery(query, config=config, search_type="websearch")
-    hits = _collect(strict_query, config, wanted, language, category, limit, kinds, True)
-
-    if not hits:
-        terms = [t for t in dict.fromkeys(wanted.split()) if len(t) >= 3][:MAX_OR_TERMS]
-        if terms:
-            loose = reduce(operator.or_, [SearchQuery(t, config=config) for t in terms])
-            hits = _collect(loose, config, wanted, language, category, limit, kinds, False)
+    if connection.vendor == "postgresql":
+        config = _config(language)
+        strict_query = SearchQuery(query, config=config, search_type="websearch")
+        hits = _collect_postgres(strict_query, config, wanted, language, category, limit, kinds, True)
+        if not hits:
+            terms = [t for t in dict.fromkeys(wanted.split()) if len(t) >= 3][:MAX_OR_TERMS]
+            if terms:
+                loose = reduce(operator.or_, [SearchQuery(t, config=config) for t in terms])
+                hits = _collect_postgres(loose, config, wanted, language, category, limit, kinds, False)
+    else:
+        terms = [t for t in dict.fromkeys(wanted.split()) if len(t) >= 2][:MAX_OR_TERMS]
+        hits = _collect_sqlite(terms, wanted, language, category, limit, kinds, True) if terms else []
+        if not hits and terms:
+            loose_terms = [t for t in terms if len(t) >= 3] or terms
+            hits = _collect_sqlite(loose_terms, wanted, language, category, limit, kinds, False)
 
     hits.sort(key=lambda h: h.score, reverse=True)
     return hits[:limit]
+
+
+def _ensure_legacy_chunks_indexed() -> None:
+    """Lazy-index active approved documents that predate DocumentChunk so they remain searchable."""
+    pending_docs = (
+        UploadedDocument.objects.filter(
+            status__in=[UploadedDocument.DocStatus.READY, UploadedDocument.DocStatus.PROCESSED],
+            approval_status=UploadedDocument.ApprovalStatus.APPROVED,
+            is_archived=False,
+            chunks__isnull=True,
+        )[:10]
+    )
+    for doc in pending_docs:
+        if doc.file or (doc.extracted_text and not is_binary_pdf_garbage(doc.extracted_text)):
+            digest_uploaded_document(doc)
+
+
+def _detect_mentioned_campus(norm_query: str) -> str:
+    for kw, canonical in _CAMPUS_KEYWORDS.items():
+        if re.search(rf"\b{re.escape(kw)}\b", norm_query):
+            return canonical
+    return ""
+
+
+def _user_campus_and_privilege(user) -> tuple[str, bool]:
+    if not user or not getattr(user, "is_authenticated", False):
+        return "", False
+    role = (getattr(user, "role", "") or "").upper()
+    is_privileged = bool(getattr(user, "is_staff", False) or role in _PRIVILEGED_ROLES)
+    prof = getattr(user, "student_profile", None)
+    user_campus = (getattr(prof, "campus", "") or "").strip() if prof else ""
+    if user_campus.lower() in ("", "all", "all campuses", "kampala university"):
+        user_campus = ""
+    return user_campus, is_privileged
+
+
+def search_document_chunks(
+    query: str,
+    *,
+    user=None,
+    campus: str | None = None,
+    institution_type: str | None = None,
+    limit: int = 4,
+) -> list[dict]:
+    """Search active, approved, non-expired DocumentChunk rows across PostgreSQL and SQLite."""
+    from apps.chatbot import grounding
+
+    clean_q = (query or "").replace("\x00", "").strip()[:MAX_QUERY_LENGTH]
+    norm_q = normalize_text(clean_q)
+    if len(norm_q) < 2:
+        return []
+
+    _ensure_legacy_chunks_indexed()
+
+    today = timezone.localdate()
+    sig_terms = grounding.significant_terms(clean_q)
+    base_terms = sig_terms or [w for w in norm_q.split() if len(w) >= 2]
+    if not base_terms:
+        return []
+
+    expanded_terms = list(dict.fromkeys(base_terms))
+    for t in list(base_terms):
+        for syn in _RAG_SYNONYMS.get(t, ()):
+            if syn not in expanded_terms:
+                expanded_terms.append(syn)
+    search_terms = [t for t in expanded_terms if len(t) >= 2][:12]
+
+    qs = (
+        DocumentChunk.objects.select_related("document", "document__course")
+        .filter(
+            document__status__in=[UploadedDocument.DocStatus.READY, UploadedDocument.DocStatus.PROCESSED],
+            document__approval_status=UploadedDocument.ApprovalStatus.APPROVED,
+            document__is_archived=False,
+        )
+        .filter(Q(document__valid_until__isnull=True) | Q(document__valid_until__gte=today))
+        .filter(Q(document__effective_from__isnull=True) | Q(document__effective_from__lte=today))
+    )
+
+    if institution_type in ("UNIVERSITY", "SECONDARY"):
+        qs = qs.filter(document__institution_type=institution_type)
+
+    user_campus, is_privileged = _user_campus_and_privilege(user)
+    mentioned_campus = _detect_mentioned_campus(norm_q)
+    explicit_campus = (campus or "").strip()
+
+    if not is_privileged:
+        allowed_campuses = {"", "ALL", "Kampala University"}
+        if user_campus:
+            allowed_campuses.add(user_campus)
+        if mentioned_campus:
+            allowed_campuses.add(mentioned_campus)
+        if explicit_campus and explicit_campus.lower() not in ("all", "kampala university"):
+            allowed_campuses.add(explicit_campus)
+        # Only enforce campus filter when user has a campus or asked about a specific campus
+        if user_campus or mentioned_campus or explicit_campus:
+            campus_q = reduce(operator.or_, [Q(document__campus__iexact=c) for c in allowed_campuses])
+            qs = qs.filter(campus_q)
+
+    term_filters = [
+        Q(normalized_content__icontains=t)
+        | Q(document__title__icontains=t)
+        | Q(document__category_name__icontains=t)
+        for t in search_terms
+    ]
+    if term_filters:
+        qs = qs.filter(reduce(operator.or_, term_filters))
+
+    candidates = list(qs.order_by("-document__updated_at", "chunk_index")[:120])
+    if not candidates:
+        return []
+
+    weighted_terms = [(t, 1.0) for t in base_terms] + [
+        (t, 0.35) for t in search_terms if t not in base_terms
+    ]
+    preferred_campus = (explicit_campus or mentioned_campus or user_campus).lower()
+
+    scored: list[tuple[float, DocumentChunk]] = []
+    seen_texts: set[str] = set()
+    for ch in candidates:
+        doc = ch.document
+        title_blob = f"{doc.title} {doc.category_name} {ch.heading}".strip()
+        base_score = grounding.support_score(weighted_terms, title_blob, ch.content)
+        norm_body = ch.normalized_content or normalize_text(ch.content)
+        phrase_bonus = 0.14 if (len(base_terms) >= 2 and " ".join(base_terms[:2]) in norm_body) else 0.0
+        campus_val = (doc.campus or "ALL").strip()
+        campus_bonus = 0.12 if (preferred_campus and campus_val.lower() == preferred_campus) else 0.0
+        # Slight penalty if another specific campus was returned without explicit mention
+        total_score = round(min(1.0, base_score + phrase_bonus + campus_bonus), 4)
+        if total_score < 0.18:
+            continue
+        dedup_key = f"{doc.id}:{ch.page_number}:{norm_body[:90]}"
+        if dedup_key in seen_texts:
+            continue
+        seen_texts.add(dedup_key)
+        scored.append((total_score, ch))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+
+    results = []
+    for score, ch in scored[:limit]:
+        doc = ch.document
+        doc_campus = (doc.campus or "ALL").strip() or "ALL"
+        results.append(
+            {
+                "id": f"DOC{doc.id}_P{ch.page_number}_C{ch.chunk_index}",
+                "kind": "rag_document",
+                "document_id": doc.id,
+                "public_id": str(doc.public_id),
+                "title": doc.title,
+                "page_number": ch.page_number,
+                "chunk_index": ch.chunk_index,
+                "campus": doc_campus,
+                "category": (doc.category_name or "rag").lower(),
+                "department": (
+                    doc.course.name
+                    if doc.course
+                    else (doc.department_scope or doc.category_name or "Knowledge Base")
+                ),
+                "source_name": f"{doc.title} (Page {ch.page_number})",
+                "verified_date": doc.updated_at.date().isoformat() if doc.updated_at else "",
+                "score": score,
+                "text": ch.content[:2400],
+            }
+        )
+    return results

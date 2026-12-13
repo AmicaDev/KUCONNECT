@@ -1788,6 +1788,239 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertEqual(del_r.status_code, 200)
         self.assertFalse(User.objects.filter(id=target_u.id).exists())
 
+    @staticmethod
+    def _build_minimal_pdf(pages_lines: list[list[str]]) -> bytes:
+        """Build a deterministic multi-page text PDF valid for both pdfplumber and pypdf."""
+        def _esc(s: str) -> str:
+            return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+        # Object numbers: 1=Catalog, 2=Pages, 3=Font, then per-page: page_obj, content_obj
+        num_pages = len(pages_lines)
+        objects: list[bytes] = []
+        objects.append(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+        kids = " ".join(f"{4 + i * 2} 0 R" for i in range(num_pages))
+        objects.append(f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>\nendobj\n".encode("ascii"))
+        objects.append(b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+
+        for i, lines in enumerate(pages_lines):
+            page_id = 4 + i * 2
+            content_id = page_id + 1
+            text_ops = ["BT", "/F1 11 Tf", "50 750 Td", "16 TL"]
+            for idx_line, line in enumerate(lines):
+                if idx_line > 0:
+                    text_ops.append("T*")
+                text_ops.append(f"({_esc(line)}) Tj")
+            text_ops.append("ET")
+            stream_bytes = "\n".join(text_ops).encode("latin-1", errors="replace")
+            objects.append(
+                f"{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n".encode("ascii")
+            )
+            objects.append(
+                f"{content_id} 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
+                + stream_bytes
+                + b"\nendstream\nendobj\n"
+            )
+
+        out = bytearray(b"%PDF-1.4\n")
+        offsets = [0]
+        for obj in objects:
+            offsets.append(len(out))
+            out.extend(obj)
+        xref_pos = len(out)
+        out.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii"))
+        for off in offsets[1:]:
+            out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+        out.extend(
+            f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+        )
+        return bytes(out)
+
+    def test_pdf_rag_digestion_reindex_chatbot_and_fast_boot(self):
+        """End-to-end: PDF upload with tables/pages, scanned PDF failure, reindex, Student/Admin RAG, and fast boot."""
+        import io
+        from PIL import Image
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.core.management import call_command
+        from apps.accounts.models import StudentProfile
+        from apps.knowledge_base.models import DocumentChunk, UploadedDocument
+
+        # 1. Home page headers, site appearance & fast 1-trip session boot
+        home_res = self.client.get("/")
+        self.assertEqual(home_res.status_code, 200)
+        self.assertIn("no-cache", (home_res.get("Cache-Control") or "").lower())
+
+        app_res = self.client.get("/api/v1/site-appearance/")
+        self.assertEqual(app_res.status_code, 200)
+
+        kb_admin = User.objects.create_user(
+            username="kb_pdf_tester",
+            email="kbpdf@ku.ac.ug",
+            password="Password123!",
+            role=User.Role.KNOWLEDGE_ADMIN,
+            is_staff=True,
+        )
+        alice_prof, _ = StudentProfile.objects.get_or_create(user=self.alice)
+        alice_prof.campus = "Ggaba"
+        alice_prof.university = "Kampala University"
+        alice_prof.save()
+
+        self.client.force_authenticate(user=self.alice)
+        sess_res = self.client.get("/api/v1/auth/session/")
+        self.assertEqual(sess_res.status_code, 200)
+        sess_data = sess_res.json()["data"]
+        self.assertTrue(sess_data["authenticated"])
+        self.assertEqual(sess_data["profile"]["campus"], "Ggaba")
+
+        # 2. Upload real 2-page PDF (Page 1 = Timetable & Tuition, Page 2 = Python Lecture Notes)
+        pdf_bytes = self._build_minimal_pdf(
+            [
+                [
+                    "Official Kampala University Tuition and Exam Timetable",
+                    "Course: BIT 3102 Distributed Systems | Day: Monday 09:00-12:00",
+                    "Venue: Room G-204 | Tuition Fee: UGX 1,480,000 per semester",
+                ],
+                [
+                    "Kampala University Python Lecture Notes",
+                    "KU Python Decorator Rule: wrap_ku_logger records execution latency in milliseconds.",
+                    "Always preserve function metadata using functools.wraps.",
+                ],
+            ]
+        )
+        pdf_file = SimpleUploadedFile("ku_timetable_and_python_notes.pdf", pdf_bytes, content_type="application/pdf")
+
+        self.client.force_authenticate(user=kb_admin)
+        up_res = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "KU Timetable & Python Notes 2026",
+                "campus": "ALL",
+                "category_name": "Timetable",
+                "approval_status": "APPROVED",
+                "file": pdf_file,
+            },
+            format="multipart",
+        )
+        self.assertEqual(up_res.status_code, 201)
+        up_data = up_res.json()["data"]
+        self.assertEqual(up_data["status"], "READY")
+        self.assertEqual(up_data["page_count"], 2)
+        self.assertGreaterEqual(up_data["chunk_count"], 2)
+        self.assertTrue(DocumentChunk.objects.filter(document_id=up_data["id"], page_number=1).exists())
+        self.assertTrue(DocumentChunk.objects.filter(document_id=up_data["id"], page_number=2).exists())
+
+        # Upload a Jinja-campus-specific PDF
+        jinja_bytes = self._build_minimal_pdf(
+            [["Jinja Campus Hostel Fee Schedule: Single room UGX 620,000 per semester at Jinja Campus."]]
+        )
+        jinja_file = SimpleUploadedFile("jinja_hostels.pdf", jinja_bytes, content_type="application/pdf")
+        j_res = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "Jinja Campus Hostel Schedule",
+                "campus": "Jinja",
+                "category_name": "Fees",
+                "approval_status": "APPROVED",
+                "file": jinja_file,
+            },
+            format="multipart",
+        )
+        self.assertEqual(j_res.status_code, 201)
+        self.assertEqual(j_res.json()["data"]["status"], "READY")
+
+        # Upload a zero-text blank image PDF -> must mark FAILED with clear reason
+        img_buf = io.BytesIO()
+        Image.new("RGB", (80, 80), "white").save(img_buf, format="PDF")
+        blank_pdf = SimpleUploadedFile("scanned_blank.pdf", img_buf.getvalue(), content_type="application/pdf")
+        fail_res = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "Scanned Blank Policy",
+                "campus": "ALL",
+                "approval_status": "APPROVED",
+                "file": blank_pdf,
+            },
+            format="multipart",
+        )
+        self.assertEqual(fail_res.status_code, 201)
+        self.assertEqual(fail_res.json()["data"]["status"], "FAILED")
+        self.assertTrue(len(fail_res.json()["data"]["error_message"]) > 10)
+
+        # 3. Student (Ggaba) queries uploaded Timetable & Python Lecture Notes PDFs
+        self.client.force_authenticate(user=self.alice)
+        tt_chat = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "BIT 3102 timetable and tuition"},
+            format="json",
+        )
+        self.assertEqual(tt_chat.status_code, 201)
+        tt_msg = tt_chat.json()["data"]["assistant_message"]
+        self.assertTrue(tt_msg["grounded"])
+        self.assertIn("G-204", tt_msg["content"])
+        self.assertIn("1,480,000", tt_msg["content"])
+        self.assertEqual(tt_msg["sources"][0]["page_number"], 1)
+
+        py_chat = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "Explain wrap_ku_logger in Python lecture notes"},
+            format="json",
+        )
+        self.assertEqual(py_chat.status_code, 201)
+        py_msg = py_chat.json()["data"]["assistant_message"]
+        self.assertTrue(py_msg["grounded"])
+        self.assertIn("wrap_ku_logger", py_msg["content"])
+        self.assertEqual(py_msg["sources"][0]["page_number"], 2)
+
+        # Campus isolation for Ggaba student on generic hostel query (Jinja-only doc excluded)
+        ggaba_hostel = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "What is the hostel fee schedule?"},
+            format="json",
+        )
+        self.assertEqual(ggaba_hostel.status_code, 201)
+        self.assertNotIn("620,000", ggaba_hostel.json()["data"]["assistant_message"]["content"])
+
+        # Admin testing Jinja Hostel Fee gets the Jinja document answer
+        self.client.force_authenticate(user=kb_admin)
+        admin_hostel = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "Jinja Campus Hostel Fee Schedule"},
+            format="json",
+        )
+        self.assertEqual(admin_hostel.status_code, 201)
+        self.assertIn("620,000", admin_hostel.json()["data"]["assistant_message"]["content"])
+
+        # 4. Simulate legacy broken PDF record -> Re-digest via API & management command
+        legacy_bytes = self._build_minimal_pdf(
+            [["Senate Circular KU-2026-99: Graduation clearance starts on 15 October at Main Hall."]]
+        )
+        legacy_doc = UploadedDocument.objects.create(
+            title="Senate Circular Graduation Clearance",
+            file=SimpleUploadedFile("legacy_circular.pdf", legacy_bytes, content_type="application/pdf"),
+            extracted_text="%PDF-1.4\n/FlateDecode binary garbage",
+            chunk_count=1,
+            status=UploadedDocument.DocStatus.PROCESSED,
+            approval_status=UploadedDocument.ApprovalStatus.APPROVED,
+            campus="ALL",
+            uploaded_by=kb_admin,
+        )
+        reidx_res = self.client.post("/api/v1/knowledge/rag-documents/reindex-all/", {}, format="json")
+        self.assertEqual(reidx_res.status_code, 200)
+        legacy_doc.refresh_from_db()
+        self.assertEqual(legacy_doc.status, UploadedDocument.DocStatus.READY)
+        self.assertIn("KU-2026-99", legacy_doc.extracted_text)
+
+        call_command("reindex_rag_documents")
+
+        circ_chat = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "When does graduation clearance KU-2026-99 start?"},
+            format="json",
+        )
+        self.assertEqual(circ_chat.status_code, 201)
+        self.assertIn("15 October", circ_chat.json()["data"]["assistant_message"]["content"])
+
+
 
 
 

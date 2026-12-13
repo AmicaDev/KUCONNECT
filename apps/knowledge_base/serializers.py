@@ -185,13 +185,29 @@ class UploadedDocumentSerializer(serializers.ModelSerializer):
             "file",
             "extracted_text",
             "chunk_count",
+            "page_count",
             "file_size_bytes",
             "content_type",
+            "campus",
+            "category_name",
+            "error_message",
+            "status",
+            "approval_status",
+            "is_archived",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = (
+            "id",
+            "public_id",
+            "chunk_count",
+            "page_count",
+            "file_size_bytes",
+            "error_message",
             "status",
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "public_id", "chunk_count", "file_size_bytes", "status", "created_at", "updated_at")
 
 
 class GeneratedFAQSerializer(serializers.ModelSerializer):

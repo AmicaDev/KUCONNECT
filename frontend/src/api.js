@@ -530,14 +530,19 @@ export const api = {
       if (payload.title) fd.append("title", payload.title);
       if (payload.extracted_text) fd.append("extracted_text", payload.extracted_text);
       if (payload.institution_type) fd.append("institution_type", payload.institution_type);
+      if (payload.campus) fd.append("campus", payload.campus);
+      if (payload.category_name) fd.append("category_name", payload.category_name);
       if (payload.effective_from) fd.append("effective_from", payload.effective_from);
       if (payload.valid_until) fd.append("valid_until", payload.valid_until);
       if (payload.approval_status) fd.append("approval_status", payload.approval_status);
       if (payload.department_scope) fd.append("department_scope", payload.department_scope);
+      if (payload.notify_students !== undefined) fd.append("notify_students", payload.notify_students ? "true" : "false");
       return request("/api/v1/knowledge/rag-documents/", { method: "POST", body: fd });
     }
     return request("/api/v1/knowledge/rag-documents/", { method: "POST", body: JSON.stringify(payload) });
   },
+  knowledgeReindexAllRagDocs: () =>
+    request("/api/v1/knowledge/rag-documents/reindex-all/", { method: "POST" }),
   knowledgeUpdateRagDoc: (id, payload) =>
     request(`/api/v1/knowledge/rag-documents/${id}/`, { method: "PATCH", body: JSON.stringify(payload) }),
   knowledgeArchiveRagDoc: (id) =>

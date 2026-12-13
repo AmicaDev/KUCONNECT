@@ -84,7 +84,7 @@ def _answer_kuconnectai(thread, prompt_raw: str) -> str:
     from apps.chatbot.models import AISettings
     from apps.chatbot.orchestrator import get_provider
     from apps.chatbot.providers import FallbackProvider, ProviderError
-    from apps.knowledge_base.retrieval import search_public
+    from apps.knowledge_base.retrieval import search_document_chunks, search_public
 
     cfg = AISettings.load()
     if not getattr(cfg, "group_ai_enabled", True):
@@ -95,7 +95,14 @@ def _answer_kuconnectai(thread, prompt_raw: str) -> str:
     if not prompt or any(p in lower for p in ("what can you do", "help me with", "capabilities")):
         return KUCONNECT_AI_CAPABILITIES
 
+    doc_chunks = search_document_chunks(prompt, limit=2)
     hits = search_public(prompt, language="en", limit=2)
+    if doc_chunks and (not hits or doc_chunks[0]["score"] >= 0.4):
+        top_doc = doc_chunks[0]
+        return (
+            f"{top_doc['text'][:700]}\n\n"
+            f"Source: {top_doc['title']} (Page {top_doc['page_number']})"
+        )
     if hits:
         top = hits[0].record
         reply_text = getattr(top, "answer", None) or getattr(top, "content", "")[:700]

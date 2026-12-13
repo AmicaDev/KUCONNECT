@@ -42,6 +42,8 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
   // Upload RAG doc form
   const [docTitle, setDocTitle] = useState("");
   const [docInst, setDocInst] = useState("UNIVERSITY");
+  const [docCampus, setDocCampus] = useState("ALL");
+  const [docCategory, setDocCategory] = useState("Policy");
   const [docApproval, setDocApproval] = useState("APPROVED");
   const [docEffective, setDocEffective] = useState("");
   const [docValidUntil, setDocValidUntil] = useState("");
@@ -50,6 +52,7 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
   const [docText, setDocText] = useState("");
   const [docFile, setDocFile] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [reindexingAll, setReindexingAll] = useState(false);
 
   // Group @AI auto-reply rule form
   const [ruleKeyword, setRuleKeyword] = useState("");
@@ -92,9 +95,11 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
     if (!docTitle.trim() && !docFile) return;
     setUploading(true);
     try {
-      await api.knowledgeUploadRagDoc({
+      const uploaded = await api.knowledgeUploadRagDoc({
         title: docTitle.trim(),
         institution_type: docInst,
+        campus: docCampus,
+        category_name: docCategory,
         approval_status: docApproval,
         effective_from: docEffective || undefined,
         valid_until: docValidUntil || undefined,
@@ -109,7 +114,13 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
       setDocValidUntil("");
       setDocDeptScope("");
       setDocFile(null);
-      notify("RAG document uploaded and indexed.");
+      if (uploaded?.status === "FAILED") {
+        notify(`Uploaded with error: ${uploaded.error_message || "No extractable text found in PDF."}`);
+      } else {
+        notify(
+          `Digested & indexed (${uploaded?.page_count || 1} page(s), ${uploaded?.chunk_count || 1} chunk(s)).`
+        );
+      }
       loadTab("docs");
     } catch (err) {
       notify(err.message || "Upload failed.");
@@ -174,25 +185,43 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
           <form onSubmit={handleUploadDoc} className="ku-borderless-card" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             <h2 style={{ margin: 0, fontSize: "16px" }}>Upload &amp; Index RAG Document</h2>
             <input type="text" required value={docTitle} onChange={(e) => setDocTitle(e.target.value)} placeholder="Document title (e.g., KU Tuition Circular 2026)" className="msg-field-input" />
-            <select value={docInst} onChange={(e) => setDocInst(e.target.value)} className="msg-field-input">
-              <option value="UNIVERSITY">University Knowledge</option>
-              <option value="SECONDARY">Secondary School Knowledge</option>
-            </select>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+              <select value={docInst} onChange={(e) => setDocInst(e.target.value)} className="msg-field-input" style={{ margin: 0 }}>
+                <option value="UNIVERSITY">University Knowledge</option>
+                <option value="SECONDARY">Secondary School Knowledge</option>
+              </select>
+              <select value={docCampus} onChange={(e) => setDocCampus(e.target.value)} className="msg-field-input" style={{ margin: 0 }}>
+                <option value="ALL">All Campuses (ALL)</option>
+                <option value="Ggaba">Ggaba Main Campus</option>
+                <option value="Luwero">Luwero Campus</option>
+                <option value="Jinja">Jinja Campus</option>
+                <option value="Masaka">Masaka Campus</option>
+                <option value="Mutundwe">Mutundwe Campus</option>
+              </select>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+              <select value={docCategory} onChange={(e) => setDocCategory(e.target.value)} className="msg-field-input" style={{ margin: 0 }}>
+                <option value="Policy">Policy / Handbook</option>
+                <option value="Fees">Tuition &amp; Fee Structure</option>
+                <option value="Timetable">Academic / Exam Timetable</option>
+                <option value="Circular">Senate / Admin Circular</option>
+                <option value="Lecture Notes">Lecture Notes</option>
+                <option value="General">General Knowledge</option>
+              </select>
               <select value={docApproval} onChange={(e) => setDocApproval(e.target.value)} className="msg-field-input" style={{ margin: 0 }}>
                 <option value="APPROVED">Approved &amp; Live</option>
                 <option value="PENDING_APPROVAL">Pending Approval</option>
                 <option value="DRAFT">Draft (Sandbox Only)</option>
               </select>
-              <input
-                type="text"
-                value={docDeptScope}
-                onChange={(e) => setDocDeptScope(e.target.value)}
-                placeholder="Dept scope (e.g. Finance, Registry)"
-                className="msg-field-input"
-                style={{ margin: 0 }}
-              />
             </div>
+            <input
+              type="text"
+              value={docDeptScope}
+              onChange={(e) => setDocDeptScope(e.target.value)}
+              placeholder="Dept scope (e.g. Finance, Registry, CS)"
+              className="msg-field-input"
+              style={{ margin: 0 }}
+            />
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
               <label style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-muted)" }}>
                 Effective From
@@ -203,8 +232,19 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
                 <input type="date" value={docValidUntil} onChange={(e) => setDocValidUntil(e.target.value)} className="msg-field-input" style={{ margin: "3px 0 0" }} />
               </label>
             </div>
-            <textarea rows={5} value={docText} onChange={(e) => setDocText(e.target.value)} placeholder="Paste full text or upload a .txt/.md/.csv file below..." className="msg-field-input" />
-            <input type="file" onChange={(e) => setDocFile(e.target.files?.[0] || null)} className="msg-field-input" />
+            <textarea rows={4} value={docText} onChange={(e) => setDocText(e.target.value)} placeholder="Optional plain text, or upload a .pdf / .txt / .md / .csv file below (PDF tables & prose are auto-extracted)..." className="msg-field-input" />
+            <input
+              type="file"
+              accept=".pdf,.txt,.md,.csv"
+              onChange={(e) => {
+                const picked = e.target.files?.[0] || null;
+                setDocFile(picked);
+                if (picked && !docTitle.trim()) {
+                  setDocTitle(picked.name.replace(/\.[^.]+$/, ""));
+                }
+              }}
+              className="msg-field-input"
+            />
             <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", fontWeight: 600 }}>
               <input type="checkbox" checked={docNotifyStudents} onChange={(e) => setDocNotifyStudents(e.target.checked)} />
               Notify students when activated in AI
@@ -215,24 +255,68 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
           </form>
 
           <div className="ku-borderless-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "12px", flexWrap: "wrap" }}>
               <h2 style={{ margin: 0, fontSize: "16px" }}>Indexed Documents ({docs.length})</h2>
-              <button type="button" onClick={() => loadTab("docs")} className="msg-icon-btn"><RefreshCw size={15} /></button>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                <button
+                  type="button"
+                  disabled={reindexingAll}
+                  onClick={async () => {
+                    setReindexingAll(true);
+                    try {
+                      const res = await api.knowledgeReindexAllRagDocs();
+                      notify(`Re-digested ${res.total}: ${res.ready} ready, ${res.failed} failed`);
+                      loadTab("docs");
+                    } catch (err) {
+                      notify(err.message || "Re-digest failed.");
+                    } finally {
+                      setReindexingAll(false);
+                    }
+                  }}
+                  className="ku-nav-pill ku-settings-nav-clean"
+                  style={{ fontSize: "11.5px", padding: "5px 10px" }}
+                >
+                  <RefreshCw size={13} /> {reindexingAll ? "Digesting..." : "Re-digest All PDFs"}
+                </button>
+                <button type="button" onClick={() => loadTab("docs")} className="msg-icon-btn"><RefreshCw size={15} /></button>
+              </div>
             </div>
             {docs.length === 0 ? (
               <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>No RAG documents uploaded yet.</p>
             ) : (
-              docs.map((d) => (
+              docs.map((d) => {
+                const isFailed = d.status === "FAILED";
+                const isReady = d.status === "READY" || d.status === "PROCESSED";
+                return (
                 <div key={d.id} className="ku-borderless-row" style={{ marginBottom: "10px", flexDirection: "column", alignItems: "stretch" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                     <div>
-                      <strong>{d.title}</strong> <span style={{ fontSize: "11px", fontWeight: 700, color: "#0d9488" }}>v{d.version || 1}</span>
-                      <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-                        {d.institution_type} · {d.approval_status || d.status} · {d.chunk_count} chunks
+                      <strong>{d.title}</strong>{" "}
+                      <span style={{ fontSize: "11px", fontWeight: 700, color: "#0d9488" }}>v{d.version || 1}</span>{" "}
+                      <span
+                        style={{
+                          fontSize: "10.5px",
+                          fontWeight: 700,
+                          padding: "2px 7px",
+                          borderRadius: "999px",
+                          background: isFailed ? "rgba(220,38,38,0.14)" : isReady ? "rgba(16,185,129,0.14)" : "rgba(100,116,139,0.14)",
+                          color: isFailed ? "#dc2626" : isReady ? "#059669" : "var(--text-muted)",
+                        }}
+                      >
+                        {d.status}
+                      </span>
+                      <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                        {d.campus || "ALL"} · {d.category_name || d.institution_type} · {d.approval_status} ·{" "}
+                        {d.page_count ? `${d.page_count} pg · ` : ""}{d.chunk_count} chunks
                         {d.valid_until ? ` · Valid until ${d.valid_until}` : ""}
                         {d.is_expired ? " · EXPIRED" : ""}
                         {d.is_archived ? " · ARCHIVED" : ""}
                       </div>
+                      {isFailed && d.error_message && (
+                        <div style={{ fontSize: "11.5px", color: "#dc2626", marginTop: "3px" }}>
+                          {d.error_message}
+                        </div>
+                      )}
                     </div>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                       {d.approval_status !== "APPROVED" && !d.is_expired && (
@@ -303,7 +387,8 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
                     </div>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

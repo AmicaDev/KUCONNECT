@@ -9,6 +9,7 @@ import {
   Camera,
   DatabaseBackup,
   Eye,
+  Home,
   Image as ImageIcon,
   KeyRound,
   LogOut,
@@ -45,7 +46,7 @@ const ALL_ROLES = [
 
 const CAMPUSES = ["Kampala University", "Ggaba", "Luwero", "Jinja", "Masaka", "Mutundwe"];
 
-export function AdminDashboard({ profile, onProfileUpdated, onLogoutConfirmed }) {
+export function AdminDashboard({ profile, onNavigate, onProfileUpdated, onLogoutConfirmed }) {
   const [tab, setTab] = useState("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -389,9 +390,20 @@ export function AdminDashboard({ profile, onProfileUpdated, onLogoutConfirmed })
               {navItems.find((n) => n.id === tab)?.label}
             </h1>
           </div>
-          <button type="button" onClick={() => loadTabData(tab)} className="ku-nav-pill" style={{ border: "1px solid var(--border-color)" }}>
-            <RefreshCw size={14} /> Refresh
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={() => (onNavigate ? onNavigate("/") : window.location.assign("/"))}
+              className="ku-nav-pill"
+              style={{ border: "1px solid var(--border-color)" }}
+              title="Open Public Home Page"
+            >
+              <Home size={14} /> Home Page
+            </button>
+            <button type="button" onClick={() => loadTabData(tab)} className="ku-nav-pill" style={{ border: "1px solid var(--border-color)" }}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </div>
         </header>
 
         <div className="admin-content">

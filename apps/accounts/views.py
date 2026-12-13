@@ -59,12 +59,20 @@ class SessionView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        from .models import StudentProfile
+        from .serializers import StudentProfileSerializer
+
         user = request.user if request.user.is_authenticated else None
-        return ok({
+        profile_data = None
+        if user is not None:
+            prof, _ = StudentProfile.objects.get_or_create(user=user)
+            profile_data = StudentProfileSerializer(prof, context={"request": request}).data
+        return _no_store(ok({
             "authenticated": user is not None,
             "user": UserSerializer(user).data if user else None,
+            "profile": profile_data,
             "guest": bool(user is None and request.session.get("guest_id")),
-        })
+        }))
 
 
 class MeView(APIView):

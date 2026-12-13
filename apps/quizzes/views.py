@@ -711,6 +711,7 @@ class StaffCourseNotesView(APIView):
         return ok([{"id": d.id, "title": d.title, "chunk_count": d.chunk_count, "excerpt": d.extracted_text[:280], "created_at": d.created_at} for d in docs])
 
     def post(self, request, course_id):
+        from apps.knowledge_base.document_parser import digest_uploaded_document
         from apps.knowledge_base.models import UploadedDocument
 
         course = generics.get_object_or_404(Course, pk=course_id)
@@ -719,26 +720,38 @@ class StaffCourseNotesView(APIView):
         title = (request.data.get("title") or "").strip()[:200]
         raw_text = (request.data.get("content") or request.data.get("extracted_text") or "").strip()
         file_obj = request.FILES.get("file")
-        if file_obj and not raw_text:
-            raw_text = file_obj.read().decode("utf-8", errors="ignore").strip()
-            file_obj.seek(0)
-            if not title:
-                title = file_obj.name[:200]
+        if file_obj and not title:
+            title = file_obj.name.rsplit(".", 1)[0][:200] or file_obj.name[:200]
         if not title or not (raw_text or file_obj):
             return Response({"success": False, "message": "Note title and content/file are required."}, status=400)
         doc = UploadedDocument.objects.create(
             title=title,
             file=file_obj,
             extracted_text=raw_text,
-            chunk_count=max(1, (len(raw_text) // 450) + 1) if raw_text else 1,
+            chunk_count=0,
             file_size_bytes=file_obj.size if file_obj else len(raw_text.encode("utf-8")),
             content_type=getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain",
-            status=UploadedDocument.DocStatus.PROCESSED,
+            status=UploadedDocument.DocStatus.PENDING,
             institution_type=course.institution_type,
+            category_name="Lecture Notes",
+            campus="ALL",
             course=course,
             uploaded_by=request.user,
         )
-        return ok({"id": doc.id, "title": doc.title, "course_code": course.code}, "Lecture notes uploaded", status=201)
+        digest_uploaded_document(doc, manual_text=raw_text)
+        return ok(
+            {
+                "id": doc.id,
+                "title": doc.title,
+                "course_code": course.code,
+                "status": doc.status,
+                "page_count": doc.page_count,
+                "chunk_count": doc.chunk_count,
+                "error_message": doc.error_message,
+            },
+            "Lecture notes uploaded",
+            status=201,
+        )
 
 
 class StaffCourseStrugglesView(APIView):

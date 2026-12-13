@@ -18,8 +18,22 @@ ni ya wa kwa na la za je kuhusu gani nini wapi lini vipi tafadhali naweza ninawe
 unaweza hapa huko sana
 """.split())
 
-SYNONYMS = {"cost": "fee", "price": "fee", "charge": "fee", "charges": "fee", "amount": "fee",
-            "payment": "pay", "paying": "pay", "paid": "pay", "malipo": "pay", "kulipa": "pay"}
+SYNONYMS = {
+    "cost": "fee",
+    "price": "fee",
+    "charge": "fee",
+    "charges": "fee",
+    "amount": "fee",
+    "tuition": "fee",
+    "fees": "fee",
+    "timetable": "schedule",
+    "timetables": "schedule",
+    "payment": "pay",
+    "paying": "pay",
+    "paid": "pay",
+    "malipo": "pay",
+    "kulipa": "pay",
+}
 _WORD = re.compile(r"[a-z0-9']+")
 
 

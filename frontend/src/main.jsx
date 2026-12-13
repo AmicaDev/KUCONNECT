@@ -9,6 +9,17 @@ import "./styles/messenger.css";
 
 installPageControls();
 
+window.addEventListener("vite:preloadError", () => {
+  try {
+    if (!sessionStorage.getItem("ku_chunk_retry")) {
+      sessionStorage.setItem("ku_chunk_retry", "1");
+      window.location.reload();
+    }
+  } catch {
+    window.location.reload();
+  }
+});
+
 /**
  * Soft refresh root: remounts the App (re-fetching every page's content)
  * without reloading the document, so the logo splash is skipped.
