@@ -3,6 +3,7 @@ import {
   ArrowRight,
   ArrowUp,
   Atom,
+  Award,
   BookOpen,
   Bot,
   CheckCircle2,
@@ -19,6 +20,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
     slides: [],
   });
   const [slideIdx, setSlideIdx] = useState(0);
+  const [activeNav, setActiveNav] = useState("features");
 
   useEffect(() => {
     api
@@ -64,7 +66,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
           ))}
           <div className="home-hero-slide-shade" />
         </div>
-        {/* Top Glassmorphic Navbar */}
+        {/* Top Borderless Navbar */}
         <header className="home-navbar">
           <a href="#top" className="home-brand">
             <img src="/images/ku-official-logo.png" alt="Kampala University (Original)" />
@@ -75,10 +77,34 @@ export function HomePage({ authenticated, user, onNavigate }) {
           </a>
 
           <nav className="home-nav-links">
-            <a href="#features" className="active">Features</a>
-            <a href="#ai-tutor">AI Tutor</a>
-            <a href="#campus-groups">Campus Groups</a>
-            <a href="#quizzes">CS Quizzes</a>
+            <a
+              href="#features"
+              onClick={() => setActiveNav("features")}
+              className={activeNav === "features" ? "active" : ""}
+            >
+              Features
+            </a>
+            <a
+              href="#ai-tutor"
+              onClick={() => setActiveNav("ai-tutor")}
+              className={activeNav === "ai-tutor" ? "active" : ""}
+            >
+              AI Tutor
+            </a>
+            <a
+              href="#campus-groups"
+              onClick={() => setActiveNav("campus-groups")}
+              className={activeNav === "campus-groups" ? "active" : ""}
+            >
+              Campus Groups
+            </a>
+            <a
+              href="#quizzes"
+              onClick={() => setActiveNav("quizzes")}
+              className={activeNav === "quizzes" ? "active" : ""}
+            >
+              CS Quizzes
+            </a>
           </nav>
 
           <div className="home-nav-actions">
@@ -87,7 +113,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
                 <button type="button" onClick={() => onNavigate("/chatbot")} className="home-login-link">
                   AI Chat
                 </button>
-                <button type="button" onClick={() => onNavigate("/messages")} className="ku-btn-primary">
+                <button type="button" onClick={() => onNavigate("/messages")} className="home-nav-pill-btn">
                   Open Messenger
                 </button>
               </>
@@ -96,7 +122,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
                 <button type="button" onClick={() => onNavigate("/login")} className="home-login-link">
                   Log In
                 </button>
-                <button type="button" onClick={() => onNavigate("/register")} className="ku-btn-primary">
+                <button type="button" onClick={() => onNavigate("/register")} className="home-nav-pill-btn">
                   Get Started
                 </button>
               </>
@@ -109,7 +135,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
           <h1 className="home-hero-title">
             Welcome to the
             <br />
-            KUCONNECT AI Hub
+            KUCONNECT <span className="home-hero-title-accent">AI Hub</span>
           </h1>
           <p className="home-hero-subtitle">
             For all students with any enquiry at Any University, featuring quizzes in different
@@ -118,23 +144,27 @@ export function HomePage({ authenticated, user, onNavigate }) {
           <div className="home-hero-cta">
             {authenticated ? (
               <>
-                <button type="button" onClick={() => onNavigate("/chatbot")} className="ku-btn-primary">
-                  Launch AI Tutor <ArrowRight size={16} />
+                <button type="button" onClick={() => onNavigate("/chatbot")} className="home-cta-link emerald">
+                  <span>Launch AI Tutor</span>
+                  <ArrowRight size={17} className="home-cta-arrow" />
                 </button>
-                <button type="button" onClick={() => onNavigate("/messages")} className="ku-btn-glass">
-                  Open Messenger
+                <button type="button" onClick={() => onNavigate("/messages")} className="home-cta-link">
+                  <MessageSquare size={17} />
+                  <span>Open Messenger</span>
                 </button>
-                <button type="button" onClick={() => onNavigate("/quizzes")} className="ku-btn-glass">
-                  CS Quizzes
+                <button type="button" onClick={() => onNavigate("/quizzes")} className="home-cta-link">
+                  <Award size={17} />
+                  <span>CS Quizzes</span>
                 </button>
               </>
             ) : (
               <>
-                <button type="button" onClick={() => onNavigate("/register")} className="ku-btn-primary">
-                  Get Started <ArrowRight size={16} />
+                <button type="button" onClick={() => onNavigate("/register")} className="home-cta-link emerald">
+                  <span>Get Started</span>
+                  <ArrowRight size={17} className="home-cta-arrow" />
                 </button>
-                <button type="button" onClick={() => onNavigate("/login")} className="ku-btn-glass">
-                  Sign In
+                <button type="button" onClick={() => onNavigate("/login")} className="home-cta-link">
+                  <span>Sign In</span>
                 </button>
               </>
             )}
