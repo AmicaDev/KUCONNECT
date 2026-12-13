@@ -787,6 +787,7 @@ export function App() {
           ) : showCollectionView ? (
             <SectionPanel
               section={activeSection}
+              currentUser={profile}
               onJumpToThread={(tid) => {
                 setActiveThreadId(tid);
                 setBrowsePanel(false);
@@ -912,6 +913,7 @@ export function App() {
           open={Boolean(contactsModalMode)}
           initialMode={contactsModalMode || "add"}
           contacts={contacts}
+          currentUser={profile}
           onClose={() => setContactsModalMode(null)}
           onContactsChanged={refreshContacts}
           onStartDirectChat={(username) => {
@@ -948,6 +950,7 @@ export function App() {
 
         <NewChatModal
           open={newChatOpen}
+          currentUser={profile}
           onClose={() => setNewChatOpen(false)}
           onStartChat={async (username, msg) => {
             const res = await api.startThread(username, msg, activeSection === "classmates" ? "CLASSMATES" : "DIRECT");
@@ -962,6 +965,7 @@ export function App() {
 
         <NewGroupModal
           open={newGroupOpen}
+          currentUser={profile}
           onClose={() => setNewGroupOpen(false)}
           onCreateGroup={async (payload) => {
             const created = await api.createGroup(payload);
@@ -977,6 +981,7 @@ export function App() {
         <ThreadSettingsModal
           open={threadSettingsOpen}
           thread={activeThread}
+          currentUser={profile}
           onClose={() => setThreadSettingsOpen(false)}
           onSaved={(updated) => setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))}
         />

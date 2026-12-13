@@ -2162,6 +2162,227 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertGreater(ro_data["chunks_indexed"], 0)
         self.assertIn("250,000", UploadedDocument.objects.get(id=ro_data["id"]).extracted_text)
 
+    def test_internal_roles_hidden_and_emails_masked_for_regular_users(self):
+        """Internal/admin/staff accounts stay hidden from regular users and emails are masked anti-scam."""
+        from datetime import timedelta
+        from django.utils import timezone
+        from apps.accounts.models import Friendship, StudentProfile, UserContact, mask_email
+        from apps.messaging.models import FriendPost
+
+        StudentProfile.objects.update_or_create(
+            user=self.alice,
+            defaults={
+                "university": "Kampala University",
+                "campus": "Ggaba",
+                "department": "Computer Science",
+                "programme": "BIT",
+                "year_of_study": 2,
+                "registration_type": "STUDENT",
+                "onboarding_completed": True,
+                "show_email": True,
+            },
+        )
+        StudentProfile.objects.update_or_create(
+            user=self.bob,
+            defaults={
+                "university": "Kampala University",
+                "campus": "Ggaba",
+                "department": "Computer Science",
+                "programme": "BIT",
+                "year_of_study": 2,
+                "registration_type": "STUDENT",
+                "onboarding_completed": True,
+                "show_email": True,
+            },
+        )
+        self.bob.email = "amina.namukasa@ku.ac.ug"
+        self.bob.save(update_fields=["email"])
+
+        lecturer = User.objects.create_user(
+            username="lec_visible", email="lecturer.k@ku.ac.ug", password="Pass1234!", role="LECTURER", email_verified=True
+        )
+        StudentProfile.objects.update_or_create(
+            user=lecturer,
+            defaults={"university": "Kampala University", "campus": "Ggaba", "department": "Computer Science", "registration_type": "LECTURER", "onboarding_completed": True},
+        )
+        teacher = User.objects.create_user(
+            username="teach_visible", email="sam@gmail.com", password="Pass1234!", role="TEACHER", email_verified=True
+        )
+        StudentProfile.objects.update_or_create(
+            user=teacher,
+            defaults={"university": "Kampala University", "campus": "Ggaba", "department": "Computer Science", "registration_type": "TEACHER", "onboarding_completed": True},
+        )
+
+        # Create all internal privileged roles (even when StudentProfile.registration_type defaults to STUDENT)
+        internal_specs = [
+            ("priv_super", "super@ku.ac.ug", "SUPERADMIN", False, False),
+            ("priv_admin", "adm@ku.ac.ug", "ADMIN", False, False),
+            ("priv_kadmin", "kadmin@ku.ac.ug", "KNOWLEDGE_ADMIN", False, False),
+            ("priv_mod", "mod@ku.ac.ug", "MODERATOR", False, False),
+            ("priv_dev", "devpriv@ku.ac.ug", "DEVELOPER", False, False),
+            ("priv_staff", "staffpriv@ku.ac.ug", "STAFF", False, False),
+            ("priv_isstaff", "hiddenstaff@ku.ac.ug", "STUDENT", True, False),
+        ]
+        internal_users = {}
+        for uname, uemail, urole, is_stf, is_sup in internal_specs:
+            u = User.objects.create_user(
+                username=uname,
+                email=uemail,
+                password="Pass1234!",
+                role=urole,
+                is_staff=is_stf,
+                is_superuser=is_sup,
+                email_verified=True,
+            )
+            StudentProfile.objects.update_or_create(
+                user=u,
+                defaults={
+                    "university": "Kampala University",
+                    "campus": "Ggaba",
+                    "department": "Computer Science",
+                    "programme": "BIT",
+                    "year_of_study": 2,
+                    "registration_type": "STUDENT",
+                    "onboarding_completed": True,
+                },
+            )
+            internal_users[uname] = u
+
+        # Seed a legacy friendship/contact pointing to an internal account to verify QuerySet filtering
+        Friendship.objects.create(requester=self.alice, addressee=internal_users["priv_mod"], status="ACCEPTED")
+        Friendship.objects.create(requester=self.alice, addressee=self.bob, status="ACCEPTED")
+        UserContact.objects.create(owner=self.alice, contact_user=internal_users["priv_kadmin"])
+        UserContact.objects.create(owner=self.alice, contact_user=self.bob)
+
+        # Seed both an internal personal FriendPost (must hide) and a SYSTEM_UPDATE post (must stay visible without admin email)
+        FriendPost.objects.create(
+            author=internal_users["priv_dev"],
+            post_type=FriendPost.PostType.USER_STATUS,
+            headline="Internal Dev Status",
+            expires_at=timezone.now() + timedelta(hours=5),
+        )
+        FriendPost.objects.create(
+            author=internal_users["priv_admin"],
+            post_type=FriendPost.PostType.SYSTEM_UPDATE,
+            headline="Platform Notice",
+            expires_at=timezone.now() + timedelta(hours=5),
+        )
+        FriendPost.objects.create(
+            author=self.bob,
+            post_type=FriendPost.PostType.USER_STATUS,
+            headline="Bob Study Session",
+            expires_at=timezone.now() + timedelta(hours=5),
+        )
+
+        # Helper assertion
+        self.assertEqual(mask_email("amina.namukasa@ku.ac.ug"), "am***a@ku.ac.ug")
+        self.assertEqual(mask_email("sam@gmail.com"), "s***m@gmail.com")
+
+        self.client.force_authenticate(user=self.alice)
+        hidden_names = set(internal_users.keys())
+
+        # 1. User Directory (all + classmates) excludes all internal roles and exposes masked emails only
+        for url in ("/api/v1/auth/directory/", "/api/v1/auth/directory/?filter=classmates"):
+            rows = self.client.get(url).json()["data"]
+            unames = {r["username"] for r in rows}
+            self.assertFalse(unames & hidden_names, f"Leaked internal accounts in {url}: {unames & hidden_names}")
+            self.assertIn(self.bob.username, unames)
+            for r in rows:
+                self.assertNotIn("email", r)
+                self.assertIn("***", r["email_masked"])
+                self.assertIn("@", r["email_masked"])
+
+        # Directory (all) still includes LECTURER and TEACHER
+        all_unames = {r["username"] for r in self.client.get("/api/v1/auth/directory/").json()["data"]}
+        self.assertIn("lec_visible", all_unames)
+        self.assertIn("teach_visible", all_unames)
+
+        # 2. People You May Know excludes all internal accounts even when registration_type=STUDENT
+        pymk = self.client.get("/api/v1/auth/people-you-may-know/").json()["data"]
+        pymk_names = {r["username"] for r in pymk}
+        self.assertFalse(pymk_names & hidden_names)
+        self.assertIn("lec_visible", pymk_names)
+        self.assertIn("teach_visible", pymk_names)
+
+        # 3. Friends & Contacts exclude internal accounts and mask peer emails
+        friends = self.client.get("/api/v1/auth/friends/").json()["data"]
+        self.assertEqual({f["username"] for f in friends}, {self.bob.username})
+        self.assertEqual(friends[0]["email_masked"], "am***a@ku.ac.ug")
+        self.assertNotIn("email", friends[0])
+
+        contacts = self.client.get("/api/v1/auth/contacts/").json()["data"]
+        self.assertEqual({c["username"] for c in contacts}, {self.bob.username})
+        self.assertEqual(contacts[0]["email_masked"], "am***a@ku.ac.ug")
+        self.assertNotIn("email", contacts[0])
+
+        # 4. Study discovery excludes internal accounts and masks peer emails
+        disc = self.client.get("/api/v1/messages/study-discovery/").json()["data"]["matched_peers"]
+        disc_names = {p["username"] for p in disc}
+        self.assertFalse(disc_names & hidden_names)
+        bob_disc = next(p for p in disc if p["username"] == self.bob.username)
+        self.assertEqual(bob_disc["email_masked"], "am***a@ku.ac.ug")
+        self.assertNotIn("email", bob_disc)
+
+        # 5. Direct targeting of internal accounts fails with 404 across endpoints
+        for target_u in hidden_names:
+            self.assertEqual(self.client.get(f"/api/v1/auth/profile/{target_u}/").status_code, 404)
+            self.assertEqual(self.client.post("/api/v1/auth/friends/add/", {"username": target_u}, format="json").status_code, 404)
+            self.assertEqual(self.client.post("/api/v1/auth/contacts/save/", {"username": target_u}, format="json").status_code, 404)
+            self.assertEqual(self.client.post("/api/v1/messages/start/", {"recipient_username": target_u, "message": "hi"}, format="json").status_code, 404)
+
+        # Public profile of regular peer masks email instead of exposing raw email
+        bob_pub = self.client.get(f"/api/v1/auth/profile/{self.bob.username}/").json()["data"]
+        self.assertEqual(bob_pub["email_masked"], "am***a@ku.ac.ug")
+        self.assertEqual(bob_pub["email"], "am***a@ku.ac.ug")
+        self.assertNotIn("amina.namukasa@ku.ac.ug", str(bob_pub))
+
+        # 6. Group creation filters out internal users and masks member emails
+        grp = self.client.post(
+            "/api/v1/messages/threads/create-group/",
+            {"title": "Privacy Study Group", "participants": [self.bob.username, "priv_super", "priv_staff", "priv_isstaff"]},
+            format="json",
+        )
+        self.assertEqual(grp.status_code, 201)
+        g_data = grp.json()["data"]
+        self.assertEqual({inv["username"] for inv in g_data["pending_invites"]}, {self.bob.username})
+
+        # Direct chat thread recipient masks peer email
+        dm = self.client.post(
+            "/api/v1/messages/start/",
+            {"recipient_username": self.bob.username, "message": "Hello classmate"},
+            format="json",
+        )
+        self.assertEqual(dm.status_code, 201)
+        threads = self.client.get("/api/v1/messages/threads/").json()["data"]
+        bob_thread = next(t for t in threads if t["id"] == dm.json()["data"]["thread_id"])
+        self.assertEqual(bob_thread["recipient"]["email_masked"], "am***a@ku.ac.ug")
+        self.assertNotIn("amina.namukasa@ku.ac.ug", str(bob_thread))
+
+        # 7. Friend Posts hide internal USER_STATUS posts and anonymize SYSTEM_UPDATE author + mask peer email
+        fps = self.client.get("/api/v1/messages/friend-posts/").json()["data"]
+        headlines = {p["headline"] for p in fps}
+        self.assertNotIn("Internal Dev Status", headlines)
+        self.assertIn("Platform Notice", headlines)
+        self.assertIn("Bob Study Session", headlines)
+        sys_post = next(p for p in fps if p["headline"] == "Platform Notice")
+        self.assertEqual(sys_post["author_username"], "kuconnect.system")
+        self.assertEqual(sys_post["author_email_masked"], "")
+        bob_post = next(p for p in fps if p["headline"] == "Bob Study Session")
+        self.assertEqual(bob_post["author_email_masked"], "am***a@ku.ac.ug")
+        self.assertNotIn("amina.namukasa@ku.ac.ug", str(bob_post))
+
+        # 8. Logged-in user STILL sees their own full unmasked email in Profile & Session
+        me_prof = self.client.get("/api/v1/auth/profile/").json()["data"]
+        self.assertEqual(me_prof["email"], self.alice.email)
+        me_sess = self.client.get("/api/v1/auth/session/").json()["data"]["user"]
+        self.assertEqual(me_sess["email"], self.alice.email)
+
+        # 9. Regular Lecturer also cannot discover internal staff/admin roles
+        self.client.force_authenticate(user=lecturer)
+        lec_dir_names = {r["username"] for r in self.client.get("/api/v1/auth/directory/").json()["data"]}
+        self.assertFalse(lec_dir_names & hidden_names)
+        self.assertIn(self.bob.username, lec_dir_names)
+
 
 
 

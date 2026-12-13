@@ -1,16 +1,23 @@
 from rest_framework import serializers
 
+from apps.accounts.models import exclude_internal_for_viewer, is_internal_privileged_user, mask_email
+
 from .models import GroupMembership, GroupPost, ModerationReport, StudyGroup
 
 
 class GroupMembershipSerializer(serializers.ModelSerializer):
     username = serializers.CharField(source="user.username", read_only=True)
     display_name = serializers.CharField(source="user.display_name", read_only=True)
+    email_masked = serializers.SerializerMethodField()
+    user_role = serializers.CharField(source="user.role", read_only=True)
     avatar_color = serializers.SerializerMethodField()
 
     class Meta:
         model = GroupMembership
-        fields = ["id", "username", "display_name", "role", "avatar_color", "joined_at"]
+        fields = ["id", "username", "display_name", "email_masked", "user_role", "role", "avatar_color", "joined_at"]
+
+    def get_email_masked(self, obj) -> str:
+        return mask_email(obj.user.email) if obj.user else ""
 
     def get_avatar_color(self, obj) -> str:
         if hasattr(obj.user, "student_profile"):
@@ -19,7 +26,7 @@ class GroupMembershipSerializer(serializers.ModelSerializer):
 
 
 class GroupListSerializer(serializers.ModelSerializer):
-    creator_name = serializers.CharField(source="creator.display_name", read_only=True)
+    creator_name = serializers.SerializerMethodField()
     member_count = serializers.SerializerMethodField()
     is_member = serializers.SerializerMethodField()
 
@@ -39,8 +46,15 @@ class GroupListSerializer(serializers.ModelSerializer):
             "created_at",
         ]
 
+    def get_creator_name(self, obj) -> str:
+        req_user = self.context.get("request_user")
+        if obj.creator and is_internal_privileged_user(obj.creator) and not is_internal_privileged_user(req_user):
+            return "KU Connect"
+        return obj.creator.display_name if obj.creator else "KU Connect"
+
     def get_member_count(self, obj) -> int:
-        return obj.memberships.count()
+        req_user = self.context.get("request_user")
+        return exclude_internal_for_viewer(obj.memberships.all(), req_user, prefix="user__").count()
 
     def get_is_member(self, obj) -> bool:
         req_user = self.context.get("request_user")
@@ -50,9 +64,9 @@ class GroupListSerializer(serializers.ModelSerializer):
 
 
 class GroupDetailSerializer(serializers.ModelSerializer):
-    creator_name = serializers.CharField(source="creator.display_name", read_only=True)
+    creator_name = serializers.SerializerMethodField()
     member_count = serializers.SerializerMethodField()
-    members = GroupMembershipSerializer(source="memberships", many=True, read_only=True)
+    members = serializers.SerializerMethodField()
     current_user_role = serializers.SerializerMethodField()
 
     class Meta:
@@ -72,8 +86,24 @@ class GroupDetailSerializer(serializers.ModelSerializer):
             "created_at",
         ]
 
+    def get_creator_name(self, obj) -> str:
+        req_user = self.context.get("request_user")
+        if obj.creator and is_internal_privileged_user(obj.creator) and not is_internal_privileged_user(req_user):
+            return "KU Connect"
+        return obj.creator.display_name if obj.creator else "KU Connect"
+
     def get_member_count(self, obj) -> int:
-        return obj.memberships.count()
+        req_user = self.context.get("request_user")
+        return exclude_internal_for_viewer(obj.memberships.all(), req_user, prefix="user__").count()
+
+    def get_members(self, obj):
+        req_user = self.context.get("request_user")
+        qs = exclude_internal_for_viewer(
+            obj.memberships.select_related("user", "user__student_profile"),
+            req_user,
+            prefix="user__",
+        )
+        return GroupMembershipSerializer(qs, many=True).data
 
     def get_current_user_role(self, obj):
         req_user = self.context.get("request_user")

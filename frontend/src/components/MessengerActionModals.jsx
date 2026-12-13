@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Eye, EyeOff, MessageSquare, ShieldBan, ShieldCheck, Trash2, UserPlus, X } from "lucide-react";
 import { api } from "../api";
+import { filterVisiblePeers } from "../utils/userPrivacy";
 import { Avatar } from "./Avatar";
 
 export function ChangePasswordModal({ open, onClose, onToast }) {
@@ -158,6 +159,7 @@ export function ContactsModal({
   open,
   initialMode = "add",
   contacts = [],
+  currentUser,
   onClose,
   onContactsChanged,
   onStartDirectChat,
@@ -181,16 +183,20 @@ export function ContactsModal({
 
   useEffect(() => {
     if (!open) return;
-    api.getDirectory(query, "all").then(setDirectory).catch(() => setDirectory([]));
+    api
+      .getDirectory(query, "all")
+      .then((rows) => setDirectory(filterVisiblePeers(rows, currentUser)))
+      .catch(() => setDirectory([]));
     if (mode === "block") {
       api.getBlocked().then(setBlocked).catch(() => setBlocked([]));
     }
-  }, [open, query, mode]);
+  }, [open, query, mode, currentUser]);
 
   if (!open) return null;
 
-  const savedActive = contacts.filter((c) => !c.is_hidden);
-  const hiddenList = contacts.filter((c) => c.is_hidden);
+  const visibleContacts = filterVisiblePeers(contacts, currentUser);
+  const savedActive = visibleContacts.filter((c) => !c.is_hidden);
+  const hiddenList = visibleContacts.filter((c) => c.is_hidden);
 
   const handleSave = async (username) => {
     setBusyUser(username);

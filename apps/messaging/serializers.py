@@ -1,7 +1,7 @@
 from rest_framework import serializers
 
 from apps.accounts import presence
-from apps.accounts.models import mask_phone
+from apps.accounts.models import is_internal_privileged_user, mask_email, mask_phone
 
 from .models import (
     ContactUnmaskGrant,
@@ -277,14 +277,19 @@ class MessageThreadListSerializer(serializers.ModelSerializer):
         }
 
     def get_participants_list(self, obj):
+        req_user = self.context.get("request_user")
+        viewer_is_internal = is_internal_privileged_user(req_user) if req_user else False
         items = []
         is_group = obj.thread_type in (MessageThread.Type.GROUP, MessageThread.Type.CAMPUS_CHANNEL)
         for p in obj.participants.all():
+            if req_user and not viewer_is_internal and p.id != req_user.id and is_internal_privileged_user(p):
+                continue
             prof = getattr(p, "student_profile", None)
             entry = {
                 "id": p.id,
                 "username": p.username,
                 "display_name": p.display_name,
+                "email_masked": mask_email(p.email),
                 "role": p.role,
                 "programme": prof.programme if prof else "",
                 "institution_type": prof.institution_type if prof else "UNIVERSITY",
@@ -333,6 +338,7 @@ class MessageThreadListSerializer(serializers.ModelSerializer):
             "id": other.id,
             "username": other.username,
             "display_name": other.display_name,
+            "email_masked": mask_email(other.email),
             "role": other.role,
             "university": prof.university if prof else "",
             "campus": prof.campus if prof else "",
@@ -449,21 +455,27 @@ class FriendPostVideoSlideSerializer(serializers.ModelSerializer):
 class FriendPostCommentSerializer(serializers.ModelSerializer):
     author_username = serializers.CharField(source="author.username", read_only=True)
     author_name = serializers.CharField(source="author.display_name", read_only=True)
+    author_email_masked = serializers.SerializerMethodField()
 
     class Meta:
         model = FriendPostComment
-        fields = ["id", "author_username", "author_name", "body", "emoji", "created_at"]
+        fields = ["id", "author_username", "author_name", "author_email_masked", "body", "emoji", "created_at"]
+
+    def get_author_email_masked(self, obj) -> str:
+        return mask_email(obj.author.email) if obj.author else ""
 
 
 class FriendPostSerializer(serializers.ModelSerializer):
     author_username = serializers.SerializerMethodField()
     author_name = serializers.SerializerMethodField()
+    author_role = serializers.SerializerMethodField()
+    author_email_masked = serializers.SerializerMethodField()
     author_avatar_url = serializers.SerializerMethodField()
     author_avatar_color = serializers.SerializerMethodField()
     photos = FriendPostPhotoSerializer(many=True, read_only=True)
     video_url = serializers.SerializerMethodField()
     video_slides = FriendPostVideoSlideSerializer(many=True, read_only=True)
-    comments = FriendPostCommentSerializer(many=True, read_only=True)
+    comments = serializers.SerializerMethodField()
     comment_count = serializers.SerializerMethodField()
     minutes_remaining = serializers.SerializerMethodField()
 
@@ -476,6 +488,8 @@ class FriendPostSerializer(serializers.ModelSerializer):
             "caption",
             "author_username",
             "author_name",
+            "author_role",
+            "author_email_masked",
             "author_avatar_url",
             "author_avatar_color",
             "photos",
@@ -489,18 +503,48 @@ class FriendPostSerializer(serializers.ModelSerializer):
             "minutes_remaining",
         ]
 
+    def _hide_internal_author(self, obj) -> bool:
+        return bool(
+            obj.post_type != FriendPost.PostType.USER_STATUS
+            and (not obj.author or is_internal_privileged_user(obj.author))
+        )
+
     def get_video_url(self, obj) -> str:
         return obj.video.url if obj.video else ""
 
     def get_author_username(self, obj) -> str:
+        if self._hide_internal_author(obj):
+            return "kuconnect.system"
         return obj.author.username if obj.author else "kuconnect.system"
 
     def get_author_name(self, obj) -> str:
-        if obj.post_type != FriendPost.PostType.USER_STATUS and not obj.author:
+        if self._hide_internal_author(obj):
             return "KUCONNECT System"
         return obj.author.display_name if obj.author else "KUCONNECT System"
 
+    def get_author_role(self, obj) -> str:
+        if self._hide_internal_author(obj):
+            return "SYSTEM"
+        return obj.author.role if obj.author else "SYSTEM"
+
+    def get_author_email_masked(self, obj) -> str:
+        if self._hide_internal_author(obj) or not obj.author:
+            return ""
+        return mask_email(obj.author.email)
+
+    def _visible_comments_qs(self, obj):
+        req_user = self.context.get("request_user")
+        comments = list(obj.comments.all())
+        if req_user and not is_internal_privileged_user(req_user):
+            comments = [c for c in comments if not is_internal_privileged_user(c.author)]
+        return comments
+
+    def get_comments(self, obj):
+        return FriendPostCommentSerializer(self._visible_comments_qs(obj), many=True).data
+
     def get_author_avatar_url(self, obj) -> str:
+        if self._hide_internal_author(obj):
+            return ""
         prof = getattr(obj.author, "student_profile", None) if obj.author else None
         return prof.avatar.url if (prof and prof.avatar) else ""
 
@@ -511,7 +555,7 @@ class FriendPostSerializer(serializers.ModelSerializer):
         return prof.avatar_color if prof else "#4b6bfb"
 
     def get_comment_count(self, obj) -> int:
-        return obj.comments.count()
+        return len(self._visible_comments_qs(obj))
 
     def get_minutes_remaining(self, obj) -> int:
         from django.utils import timezone

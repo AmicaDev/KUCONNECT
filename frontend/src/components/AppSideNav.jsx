@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
+  ChevronUp,
   GraduationCap,
   LogOut,
   MessageSquare,
@@ -8,6 +9,7 @@ import {
   Settings,
   ShieldAlert,
   Trash2,
+  User,
   X,
 } from "lucide-react";
 import { Avatar } from "./Avatar";
@@ -26,6 +28,35 @@ export function AppSideNav({
   onDeleteChatSession,
 }) {
   const isClosed = navState === "closed";
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (isClosed && accountMenuOpen) {
+      setAccountMenuOpen(false);
+    }
+  }, [isClosed, accountMenuOpen]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleOutside = (e) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === "Escape") setAccountMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("touchstart", handleOutside, { passive: true });
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("touchstart", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [accountMenuOpen]);
+
   const role = profile?.role;
   const roleWorkspace = ["STAFF", "LECTURER", "TEACHER"].includes(role)
     ? { path: "/studio", label: "Teaching Studio", icon: <GraduationCap size={16} /> }
@@ -180,23 +211,64 @@ export function AppSideNav({
         </div>
       </div>
 
-      {/* Bottom Profile, All Settings & Log Out (clean borderless) */}
-      <div className="msg-sidenav-group" style={{ paddingTop: "10px", flexShrink: 0 }}>
-        <button
-          type="button"
-          onClick={() => onOpenSettings("theme")}
-          title="All Settings"
-          className="ku-settings-nav-clean"
-        >
-          <Settings size={18} />
-          <span className="msg-rail-label">All Settings</span>
-        </button>
+      {/* Consolidated Bottom Profile & All Settings Menu */}
+      <div
+        ref={accountMenuRef}
+        className="ku-sidenav-account-wrap"
+        style={{ paddingTop: "10px", flexShrink: 0 }}
+      >
+        {accountMenuOpen && (
+          <div className="ku-sidenav-account-menu" role="menu" aria-label="Profile & All Settings">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setAccountMenuOpen(false);
+                onNavigate("/profile");
+              }}
+              className="ku-sidenav-account-item"
+            >
+              <User size={15} />
+              <span>My Profile</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setAccountMenuOpen(false);
+                onOpenSettings("theme");
+              }}
+              className="ku-sidenav-account-item"
+            >
+              <Settings size={15} />
+              <span>Account &amp; App Settings</span>
+            </button>
+
+            <div className="ku-sidenav-account-divider" />
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setAccountMenuOpen(false);
+                onRequestLogout();
+              }}
+              className="ku-sidenav-account-item danger"
+            >
+              <LogOut size={15} />
+              <span>Log Out</span>
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
-          onClick={() => onNavigate("/profile")}
-          title={profile?.display_name || "Profile"}
-          className="ku-settings-nav-clean"
+          onClick={() => setAccountMenuOpen((v) => !v)}
+          aria-expanded={accountMenuOpen}
+          aria-haspopup="menu"
+          title="Profile & All Settings"
+          className={`ku-sidenav-account-trigger ${accountMenuOpen ? "open" : ""}`}
         >
           <Avatar
             name={profile?.display_name || profile?.username || "Student"}
@@ -206,20 +278,23 @@ export function AppSideNav({
             status={profile?.availability_status || "ONLINE"}
             showStatus
           />
-          <span className="msg-rail-label" style={{ textAlign: "left" }}>
-            {profile?.display_name || profile?.username}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onRequestLogout}
-          title="Log Out"
-          className="ku-logout-btn-clean"
-          style={{ width: "100%", justifyContent: "flex-start" }}
-        >
-          <LogOut size={18} />
-          <span className="msg-rail-label">Log Out</span>
+          <div style={{ minWidth: 0, flex: 1, textAlign: "left" }}>
+            <div style={{ fontSize: "13px", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              Profile &amp; All Settings
+            </div>
+            <div style={{ fontSize: "11px", color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {profile?.display_name || profile?.username || "Account"}
+            </div>
+          </div>
+          <ChevronUp
+            size={16}
+            style={{
+              flexShrink: 0,
+              color: "var(--text-muted)",
+              transform: accountMenuOpen ? "rotate(180deg)" : "rotate(0deg)",
+              transition: "transform 0.16s ease",
+            }}
+          />
         </button>
       </div>
     </aside>

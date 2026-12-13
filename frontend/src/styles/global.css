@@ -371,3 +371,76 @@ a {
   background: rgba(75, 107, 251, 0.16) !important;
   color: var(--brand-blue) !important;
 }
+
+.ku-sidenav-account-wrap {
+  position: relative;
+  border-top: 1px solid var(--border-color);
+}
+
+.ku-sidenav-account-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: none;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  transition: background 0.15s ease;
+}
+
+.ku-sidenav-account-trigger:hover,
+.ku-sidenav-account-trigger.open {
+  background: rgba(75, 107, 251, 0.12);
+}
+
+.ku-sidenav-account-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px;
+  border-radius: 14px;
+  border: none;
+  background: var(--bg-popover-solid, var(--bg-surface));
+  box-shadow: var(--popover-shadow, var(--shadow-lg));
+}
+
+.ku-sidenav-account-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.ku-sidenav-account-item:hover {
+  background: var(--bg-input);
+}
+
+.ku-sidenav-account-item.danger {
+  color: #dc2626;
+}
+
+.ku-sidenav-account-item.danger:hover {
+  background: rgba(220, 38, 38, 0.12);
+}
+
+.ku-sidenav-account-divider {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border-color);
+}

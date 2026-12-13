@@ -6,6 +6,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.models import internal_privileged_q, is_internal_privileged_user
 from apps.accounts.permissions import IsStaffRole
 from apps.core.responses import ok
 
@@ -116,7 +117,10 @@ class GroupPostsView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         group_id = self.kwargs["pk"]
-        return GroupPost.objects.filter(group_id=group_id).select_related("author").order_by("created_at")
+        qs = GroupPost.objects.filter(group_id=group_id).select_related("author").order_by("created_at")
+        if not is_internal_privileged_user(self.request.user):
+            qs = qs.exclude(Q(is_ai_response=False) & internal_privileged_q("author__"))
+        return qs
 
     def perform_create(self, serializer):
         group = generics.get_object_or_404(StudyGroup, pk=self.kwargs["pk"])

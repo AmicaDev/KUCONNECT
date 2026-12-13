@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { compressImageFile } from "../utils/mediaCompress";
+import { isHiddenInternalUser } from "../utils/userPrivacy";
 import { Avatar } from "./Avatar";
 
 const QUICK_EMOJIS = ["❤️", "🔥", "👏", "😂", "🎓", "👍"];
@@ -94,6 +95,14 @@ export function FriendPostBar({
   const [replyText, setReplyText] = useState("");
   const [replySubmitting, setReplySubmitting] = useState(false);
   const videoPlayerRef = useRef(null);
+
+  const visiblePosts = useMemo(() => {
+    const items = Array.isArray(posts) ? posts : [];
+    if (isHiddenInternalUser(currentUser)) return items;
+    return items.filter(
+      (p) => p.post_type !== "USER_STATUS" || !isHiddenInternalUser({ role: p.author_role })
+    );
+  }, [posts, currentUser]);
 
   const mediaSlides = useMemo(() => {
     if (!activePost) return [];
@@ -572,7 +581,7 @@ export function FriendPostBar({
           </button>
         </div>
 
-        {posts.length === 0 ? (
+        {visiblePosts.length === 0 ? (
           <div className="ku-card" style={{ textAlign: "center", padding: "36px" }}>
             <Flame size={28} color="#10b981" style={{ marginBottom: "8px" }} />
             <p style={{ margin: "0 0 12px", fontSize: "14px", color: "var(--text-muted)" }}>
@@ -584,7 +593,7 @@ export function FriendPostBar({
           </div>
         ) : (
           <div className="fp-grid">
-            {posts.map((p) => {
+            {visiblePosts.map((p) => {
               const badge = formatPostBadge(p.post_type);
               const cover = p.photos?.[0]?.url;
               const videoSlidesCount = (p.video_slides || []).length;
@@ -650,7 +659,7 @@ export function FriendPostBar({
           <Plus size={14} /> Post Status
         </button>
 
-        {posts.slice(0, 12).map((p) => {
+        {visiblePosts.slice(0, 12).map((p) => {
           const badge = formatPostBadge(p.post_type);
           return (
             <button
@@ -669,9 +678,9 @@ export function FriendPostBar({
           );
         })}
 
-        {posts.length > 0 && onOpenFullFeed && (
+        {visiblePosts.length > 0 && onOpenFullFeed && (
           <button type="button" onClick={onOpenFullFeed} className="fp-chip">
-            <Flame size={13} color="#10b981" /> View All ({posts.length})
+            <Flame size={13} color="#10b981" /> View All ({visiblePosts.length})
           </button>
         )}
       </div>

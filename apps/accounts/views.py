@@ -14,7 +14,14 @@ from rest_framework.views import APIView
 from apps.core.responses import ok
 
 from . import audit, permissions, presence, services
-from .models import AuditLog, User
+from .models import (
+    AuditLog,
+    User,
+    exclude_internal_for_viewer,
+    is_internal_privileged_user,
+    mask_email,
+    mask_phone,
+)
 from .permissions import IsAdminRole
 from .serializers import (
     AuditLogSerializer,
@@ -480,7 +487,14 @@ class PublicUserProfileView(APIView):
         except User.DoesNotExist:
             return Response({"success": False, "message": "User not found"}, status=404)
 
+        viewer_is_internal = is_internal_privileged_user(request.user)
+        if target_user != request.user and is_internal_privileged_user(target_user) and not viewer_is_internal:
+            return Response({"success": False, "message": "User not found"}, status=404)
+
         profile, _ = StudentProfile.objects.get_or_create(user=target_user)
+
+        masked_email = mask_email(target_user.email)
+        masked_phone = mask_phone(profile.phone)
 
         data = {
             "username": target_user.username,
@@ -493,14 +507,19 @@ class PublicUserProfileView(APIView):
             "campus": profile.campus,
             "year_of_study": profile.year_of_study,
             "allow_direct_messages": profile.allow_direct_messages,
+            "email_masked": masked_email,
+            "contact_masked": masked_phone,
         }
 
-        if profile.show_email or request.user.role in (User.Role.ADMIN, User.Role.STAFF):
+        if request.user == target_user or viewer_is_internal:
             data["email"] = target_user.email
-        if profile.show_phone or request.user.role in (User.Role.ADMIN, User.Role.STAFF):
+        elif profile.show_email:
+            data["email"] = masked_email
+
+        if (request.user == target_user or viewer_is_internal) and (profile.show_phone or viewer_is_internal or request.user == target_user):
             data["phone"] = profile.phone
 
-        if profile.profile_visibility == "PRIVATE" and request.user != target_user and request.user.role not in (User.Role.ADMIN, User.Role.STAFF):
+        if profile.profile_visibility == "PRIVATE" and request.user != target_user and not viewer_is_internal:
             # Restrict visible fields for private profiles
             data = {
                 "username": target_user.username,
@@ -606,6 +625,8 @@ class BlockUserView(APIView):
             target = User.objects.get(username__iexact=username, is_active=True)
         except User.DoesNotExist:
             return Response({"success": False, "message": "User not found."}, status=404)
+        if is_internal_privileged_user(target) and not is_internal_privileged_user(request.user):
+            return Response({"success": False, "message": "User not found."}, status=404)
         if target.id == request.user.id:
             return Response({"success": False, "message": "You cannot block yourself."}, status=400)
         BlockedUser.objects.get_or_create(blocker=request.user, blocked=target)
@@ -620,6 +641,8 @@ def _serialize_contact(c):
         "user_id": u.id,
         "username": u.username,
         "display_name": u.display_name,
+        "role": u.role,
+        "email_masked": mask_email(u.email),
         "nickname": c.nickname,
         "is_hidden": c.is_hidden,
         "programme": prof.programme if prof else "",
@@ -642,6 +665,7 @@ class ContactsListView(APIView):
         contacts = UserContact.objects.filter(owner=request.user).select_related(
             "contact_user", "contact_user__student_profile"
         )
+        contacts = exclude_internal_for_viewer(contacts, request.user, prefix="contact_user__")
         return ok([_serialize_contact(c) for c in contacts])
 
 
@@ -658,6 +682,8 @@ class SaveContactView(APIView):
         try:
             target = User.objects.select_related("student_profile").get(username__iexact=username, is_active=True)
         except User.DoesNotExist:
+            return Response({"success": False, "message": "User not found."}, status=404)
+        if is_internal_privileged_user(target) and not is_internal_privileged_user(request.user):
             return Response({"success": False, "message": "User not found."}, status=404)
         if target.id == request.user.id:
             return Response({"success": False, "message": "You cannot save yourself as a contact."}, status=400)
@@ -693,6 +719,8 @@ class HideContactView(APIView):
         try:
             target = User.objects.select_related("student_profile").get(username__iexact=username, is_active=True)
         except User.DoesNotExist:
+            return Response({"success": False, "message": "User not found."}, status=404)
+        if is_internal_privileged_user(target) and not is_internal_privileged_user(request.user):
             return Response({"success": False, "message": "User not found."}, status=404)
         if target.id == request.user.id:
             return Response({"success": False, "message": "You cannot hide yourself."}, status=400)
@@ -764,6 +792,7 @@ def _serialize_directory_user(u, friend_ids=None):
         "id": u.id,
         "username": u.username,
         "display_name": u.display_name,
+        "email_masked": mask_email(u.email),
         "role": u.role,
         "registration_type": prof.registration_type if prof else "STUDENT",
         "institution_type": prof.institution_type if prof else "UNIVERSITY",
@@ -821,6 +850,7 @@ class UserDirectoryView(APIView):
             .exclude(role__in=[User.Role.SUPERADMIN, User.Role.ADMIN, User.Role.DEVELOPER])
             .select_related("student_profile")
         )
+        qs = exclude_internal_for_viewer(qs, request.user)
         if inst_type in ("UNIVERSITY", "SECONDARY"):
             qs = qs.filter(student_profile__institution_type=inst_type)
         if campus:
@@ -872,6 +902,7 @@ class FriendsListView(APIView):
             .select_related("student_profile")
             .order_by("first_name", "username")
         )
+        users = exclude_internal_for_viewer(users, request.user)
         return ok([_serialize_directory_user(u, friend_ids) for u in users])
 
 
@@ -887,6 +918,8 @@ class AddFriendView(APIView):
         try:
             target = User.objects.select_related("student_profile").get(username__iexact=username, is_active=True)
         except User.DoesNotExist:
+            return Response({"success": False, "message": "User not found."}, status=404)
+        if is_internal_privileged_user(target) and not is_internal_privileged_user(request.user):
             return Response({"success": False, "message": "User not found."}, status=404)
         if target.id == request.user.id:
             return Response({"success": False, "message": "You cannot add yourself as a friend."}, status=400)
@@ -938,8 +971,8 @@ class PeopleYouMayKnowView(APIView):
             User.objects.filter(is_active=True)
             .exclude(id__in=excluded)
             .filter(
-                Q(role__in=[User.Role.STUDENT, User.Role.LECTURER])
-                | Q(student_profile__registration_type__in=["STUDENT", "LECTURER"])
+                Q(role__in=[User.Role.STUDENT, User.Role.LECTURER, User.Role.TEACHER])
+                | Q(student_profile__registration_type__in=["STUDENT", "LECTURER", "TEACHER"])
             )
             .filter(
                 Q(student_profile__university__icontains="Kampala University")
@@ -948,6 +981,7 @@ class PeopleYouMayKnowView(APIView):
             )
             .select_related("student_profile")
         )
+        qs = exclude_internal_for_viewer(qs, request.user)
         q = (request.query_params.get("q") or "").strip()
         if q:
             qs = qs.filter(

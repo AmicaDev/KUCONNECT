@@ -2,9 +2,10 @@ import React, { useEffect, useState } from "react";
 import { Check, Download, Search, Star, UserCheck, UserPlus, X } from "lucide-react";
 import { api } from "../api";
 import { downloadImageWithLogo } from "../utils/imageDownload";
+import { filterVisiblePeers } from "../utils/userPrivacy";
 import { Avatar } from "./Avatar";
 
-export function NewChatModal({ open, onClose, onStartChat }) {
+export function NewChatModal({ open, currentUser, onClose, onStartChat }) {
   const [query, setQuery] = useState("");
   const [users, setUsers] = useState([]);
   const [selectedUser, setSelectedUser] = useState(null);
@@ -13,8 +14,11 @@ export function NewChatModal({ open, onClose, onStartChat }) {
 
   useEffect(() => {
     if (!open) return;
-    api.getDirectory(query, "all").then(setUsers).catch(() => setUsers([]));
-  }, [open, query]);
+    api
+      .getDirectory(query, "all")
+      .then((rows) => setUsers(filterVisiblePeers(rows, currentUser)))
+      .catch(() => setUsers([]));
+  }, [open, query, currentUser]);
 
   if (!open) return null;
 
@@ -74,7 +78,9 @@ export function NewChatModal({ open, onClose, onStartChat }) {
                 <Avatar name={u.display_name} url={u.avatar_url} color={u.avatar_color} size="sm" status={u.availability_status} showStatus />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 700, fontSize: "13px" }}>{u.display_name}</div>
-                  <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>@{u.username} {u.programme ? `· ${u.programme}` : ""}</div>
+                  <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                    @{u.username} {u.programme ? `· ${u.programme}` : ""} {u.email_masked ? `· ${u.email_masked}` : ""}
+                  </div>
                 </div>
               </button>
             ))
@@ -105,7 +111,7 @@ export function NewChatModal({ open, onClose, onStartChat }) {
 
 const GROUP_REASONS = ["Web Programming", "Hackathon", "Database Project", "Revision Circle", "Research","Class discussion"];
 
-export function NewGroupModal({ open, onClose, onCreateGroup }) {
+export function NewGroupModal({ open, currentUser, onClose, onCreateGroup }) {
   const [title, setTitle] = useState("");
   const [reason, setReason] = useState("Web Programming");
   const [description, setDescription] = useState("");
@@ -126,9 +132,9 @@ export function NewGroupModal({ open, onClose, onCreateGroup }) {
         department: deptFilter,
         year: yearFilter,
       })
-      .then(setUsers)
+      .then((rows) => setUsers(filterVisiblePeers(rows, currentUser)))
       .catch(() => setUsers([]));
-  }, [open, memberQuery, campusFilter, courseFilter, deptFilter, yearFilter]);
+  }, [open, memberQuery, campusFilter, courseFilter, deptFilter, yearFilter, currentUser]);
 
   if (!open) return null;
 
@@ -344,7 +350,7 @@ export function NewGroupModal({ open, onClose, onCreateGroup }) {
   );
 }
 
-export function ThreadSettingsModal({ open, thread, onClose, onSaved }) {
+export function ThreadSettingsModal({ open, thread, currentUser, onClose, onSaved }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [addUsername, setAddUsername] = useState("");
@@ -417,9 +423,9 @@ export function ThreadSettingsModal({ open, thread, onClose, onSaved }) {
         )}
 
         <div style={{ maxHeight: "130px", overflowY: "auto", marginBottom: "12px" }}>
-          {thread.participants_list?.map((p) => (
+          {filterVisiblePeers(thread.participants_list, currentUser).map((p) => (
             <div key={p.username} style={{ display: "flex", justifyContent: "space-between", padding: "6px 8px", fontSize: "12.5px", borderBottom: "1px solid var(--border-color)" }}>
-              <span>{p.display_name} (@{p.username})</span>
+              <span>{p.display_name} (@{p.username}){p.email_masked ? ` · ${p.email_masked}` : ""}</span>
               {p.id !== thread.created_by && (
                 <button type="button" onClick={() => handleRemoveMember(p.username)} style={{ background: "transparent", border: "none", color: "var(--danger)" }}>
                   Remove
@@ -500,7 +506,7 @@ export function GlobalSearchModal({ open, onClose, onJumpToThread }) {
   );
 }
 
-export function SectionPanel({ section, onJumpToThread, onStartDirectChat, onSaveContact, onAddFriend }) {
+export function SectionPanel({ section, currentUser, onJumpToThread, onStartDirectChat, onSaveContact, onAddFriend }) {
   const [items, setItems] = useState([]);
   const [classmates, setClassmates] = useState([]);
   const [friends, setFriends] = useState([]);
@@ -512,15 +518,31 @@ export function SectionPanel({ section, onJumpToThread, onStartDirectChat, onSav
     if (section === "media") api.getMedia().then(setItems).catch(() => {});
     if (section === "starred") api.getStarred().then(setItems).catch(() => {});
     if (section === "classmates") {
-      api.getDirectory("", "classmates").then(setClassmates).catch(() => {});
-      api.getStudyDiscovery().then((d) => setDiscovery(d || { matched_peers: [], matched_groups: [] })).catch(() => {});
+      api.getDirectory("", "classmates").then((rows) => setClassmates(filterVisiblePeers(rows, currentUser))).catch(() => {});
+      api
+        .getStudyDiscovery()
+        .then((d) =>
+          setDiscovery({
+            matched_peers: filterVisiblePeers(d?.matched_peers, currentUser),
+            matched_groups: d?.matched_groups || [],
+          })
+        )
+        .catch(() => {});
     }
     if (section === "friends") {
-      api.getFriends().then(setFriends).catch(() => {});
-      api.getPeopleYouMayKnow().then(setPeople).catch(() => {});
-      api.getStudyDiscovery().then((d) => setDiscovery(d || { matched_peers: [], matched_groups: [] })).catch(() => {});
+      api.getFriends().then((rows) => setFriends(filterVisiblePeers(rows, currentUser))).catch(() => {});
+      api.getPeopleYouMayKnow().then((rows) => setPeople(filterVisiblePeers(rows, currentUser))).catch(() => {});
+      api
+        .getStudyDiscovery()
+        .then((d) =>
+          setDiscovery({
+            matched_peers: filterVisiblePeers(d?.matched_peers, currentUser),
+            matched_groups: d?.matched_groups || [],
+          })
+        )
+        .catch(() => {});
     }
-  }, [section]);
+  }, [section, currentUser]);
 
   if (section === "starred" || section === "media") {
     return (
@@ -586,7 +608,7 @@ export function SectionPanel({ section, onJumpToThread, onStartDirectChat, onSav
                   <div>
                     <div style={{ fontWeight: 700, fontSize: "14px" }}>{f.display_name}</div>
                     <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-                      {f.university || "Student"} {f.department ? `· ${f.department}` : ""}
+                      {f.university || "Student"} {f.department ? `· ${f.department}` : ""} {f.email_masked ? `· ${f.email_masked}` : ""}
                     </div>
                   </div>
                 </div>
@@ -609,7 +631,7 @@ export function SectionPanel({ section, onJumpToThread, onStartDirectChat, onSav
                   <div>
                     <div style={{ fontWeight: 700, fontSize: "14px" }}>{p.display_name}</div>
                     <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-                      {p.university || "Student"} {p.department ? `· ${p.department}` : ""}
+                      {p.university || "Student"} {p.department ? `· ${p.department}` : ""} {p.email_masked ? `· ${p.email_masked}` : ""}
                     </div>
                   </div>
                 </div>

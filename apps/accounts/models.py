@@ -71,6 +71,52 @@ def mask_phone(phone: str) -> str:
     return f"{prefix} *** *** {suffix}"
 
 
+def mask_email(email: str) -> str:
+    """Mask email local-part while preserving domain so peers cannot harvest raw emails."""
+    raw = (email or "").strip()
+    if not raw:
+        return ""
+    if "@" not in raw:
+        return "***"
+    local, domain = raw.rsplit("@", 1)
+    if len(local) <= 1:
+        masked_local = f"{local}***"
+    elif len(local) == 2:
+        masked_local = f"{local[0]}***"
+    elif len(local) <= 4:
+        masked_local = f"{local[0]}***{local[-1]}"
+    else:
+        masked_local = f"{local[:2]}***{local[-1]}"
+    return f"{masked_local}@{domain.lower()}"
+
+
+def is_internal_privileged_user(user) -> bool:
+    """Return True for internal/privileged staff/admin accounts hidden from regular users."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    return bool(
+        getattr(user, "is_superuser", False)
+        or getattr(user, "is_staff", False)
+        or getattr(user, "role", "") in roles.HIDDEN_INTERNAL_ROLES
+    )
+
+
+def internal_privileged_q(prefix: str = "") -> models.Q:
+    """Build a Q filter matching internal/privileged accounts across optional relation prefixes."""
+    return (
+        models.Q(**{f"{prefix}role__in": roles.HIDDEN_INTERNAL_ROLES})
+        | models.Q(**{f"{prefix}is_staff": True})
+        | models.Q(**{f"{prefix}is_superuser": True})
+    )
+
+
+def exclude_internal_for_viewer(qs, viewer, prefix: str = ""):
+    """Exclude internal/privileged accounts from QuerySets viewed by regular users."""
+    if not is_internal_privileged_user(viewer):
+        return qs.exclude(internal_privileged_q(prefix))
+    return qs
+
+
 class StudentProfile(models.Model):
     """Academic details. Values are self-declared until linked to a KU student system."""
 

@@ -13,7 +13,13 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.models import BlockedUser
+from apps.accounts.models import (
+    BlockedUser,
+    exclude_internal_for_viewer,
+    internal_privileged_q,
+    is_internal_privileged_user,
+    mask_email,
+)
 from apps.accounts.throttling import PollRateThrottle
 from apps.core.responses import ok
 
@@ -174,6 +180,9 @@ class StartThreadView(APIView):
         except User.DoesNotExist:
             return Response({"success": False, "message": f"User '{target_username}' not found"}, status=404)
 
+        if is_internal_privileged_user(recipient) and not is_internal_privileged_user(request.user):
+            return Response({"success": False, "message": f"User '{target_username}' not found"}, status=404)
+
         if BlockedUser.objects.filter(
             Q(blocker=request.user, blocked=recipient) | Q(blocker=recipient, blocked=request.user)
         ).exists():
@@ -261,6 +270,7 @@ class CreateGroupThreadView(APIView):
             users = User.objects.filter(username__in=usernames, is_active=True).exclude(
                 id__in=blocked_ids | {request.user.id}
             )
+            users = exclude_internal_for_viewer(users, request.user)
             for u in users:
                 GroupInvite.objects.update_or_create(
                     thread=thread,
@@ -582,7 +592,10 @@ class ThreadSettingsView(APIView):
         thread.save()
         if "add_username" in request.data and (request.data["add_username"] or "").strip():
             target_uname = request.data["add_username"].strip()
-            u = User.objects.filter(username__iexact=target_uname, is_active=True).first()
+            u = exclude_internal_for_viewer(
+                User.objects.filter(username__iexact=target_uname, is_active=True),
+                request.user,
+            ).first()
             if u and u.id != request.user.id:
                 is_blocked = BlockedUser.objects.filter(
                     Q(blocker=request.user, blocked=u) | Q(blocker=u, blocked=request.user)
@@ -1033,15 +1046,18 @@ class FriendPostListCreateView(APIView):
 
     def get(self, request):
         now = timezone.now()
-        # Any registered user in the application can view all active non-expired Friend Posts
+        # Any registered user in the application can view active non-expired Friend Posts
+        # (excluding personal status updates authored by internal staff/admin roles).
         qs = (
             FriendPost.objects.filter(is_active=True, expires_at__gt=now)
             .select_related("author", "author__student_profile")
             .prefetch_related("photos", "video_slides", "comments", "comments__author")
             .distinct()
-            .order_by("-created_at")[:60]
+            .order_by("-created_at")
         )
-        return ok(FriendPostSerializer(qs, many=True).data)
+        if not is_internal_privileged_user(request.user):
+            qs = qs.exclude(Q(post_type=FriendPost.PostType.USER_STATUS) & internal_privileged_q("author__"))
+        return ok(FriendPostSerializer(qs[:60], many=True, context={"request_user": request.user}).data)
 
     def post(self, request):
         headline = (request.data.get("headline") or "").strip()[:160]
@@ -1097,7 +1113,11 @@ class FriendPostListCreateView(APIView):
             .prefetch_related("photos", "video_slides", "comments", "comments__author")
             .get(pk=post.pk)
         )
-        return ok(FriendPostSerializer(post).data, "Friend Post published (expires in 10 hours)", status=201)
+        return ok(
+            FriendPostSerializer(post, context={"request_user": request.user}).data,
+            "Friend Post published (expires in 10 hours)",
+            status=201,
+        )
 
 
 class FriendPostDetailView(APIView):
@@ -1181,7 +1201,10 @@ class ContactUnmaskView(APIView):
     def post(self, request):
         peer_username = (request.data.get("peer_username") or "").strip()
         action_name = (request.data.get("action") or "").strip().lower()
-        peer = User.objects.filter(username__iexact=peer_username, is_active=True).first()
+        peer = exclude_internal_for_viewer(
+            User.objects.filter(username__iexact=peer_username, is_active=True),
+            request.user,
+        ).first()
         if not peer or peer.id == request.user.id:
             return Response({"success": False, "message": "Valid chat peer username is required."}, status=404)
 
@@ -1221,7 +1244,13 @@ class StudyDiscoveryView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        from apps.accounts.models import BlockedUser
+        from apps.accounts.models import (
+    BlockedUser,
+    exclude_internal_for_viewer,
+    internal_privileged_q,
+    is_internal_privileged_user,
+    mask_email,
+)
 
         prof = getattr(request.user, "student_profile", None)
         my_dept = (prof.department or "").strip().lower() if prof else ""
@@ -1239,9 +1268,10 @@ class StudyDiscoveryView(APIView):
             User.objects.filter(is_active=True)
             .exclude(id=request.user.id)
             .exclude(id__in=blocked_ids)
-            .exclude(role__in=["ADMIN", "SUPERADMIN"])
-            .select_related("student_profile")[:100]
+            .exclude(role__in=["ADMIN", "SUPERADMIN", "DEVELOPER"])
+            .select_related("student_profile")
         )
+        peers_qs = exclude_internal_for_viewer(peers_qs, request.user)[:100]
 
         matched_peers = []
         for u in peers_qs:
@@ -1265,6 +1295,7 @@ class StudyDiscoveryView(APIView):
                     "id": u.id,
                     "username": u.username,
                     "display_name": u.get_full_name() or u.username,
+                    "email_masked": mask_email(u.email),
                     "role": u.role,
                     "campus": p.campus if p else "",
                     "department": p.department if p else "",

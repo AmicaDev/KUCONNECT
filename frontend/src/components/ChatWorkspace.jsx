@@ -674,12 +674,25 @@ export function ChatWorkspace({
                       <div>
                         <strong>Your Contact:</strong> {currentUser?.phone_number || "Not added yet"}
                       </div>
+                      {currentUser?.email && (
+                        <div style={{ marginTop: "4px" }}>
+                          <strong>Your Email:</strong> {currentUser.email}
+                        </div>
+                      )}
                       <p style={{ margin: "6px 0 0", fontSize: "12px", color: "var(--text-muted)" }}>
-                        Your phone number is masked in group chats and direct chats unless you explicitly unmask it for a specific friend.
+                        Your phone number and email are masked for other users to prevent scams unless you approve contact unmasking in this chat.
                       </p>
                     </div>
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                      {person?.email_masked && (
+                        <div>
+                          <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>{personName}&apos;s Email (Masked)</div>
+                          <div style={{ fontSize: "13.5px", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px", marginTop: "2px" }}>
+                            <Lock size={14} color="var(--text-muted)" /> {person.email_masked}
+                          </div>
+                        </div>
+                      )}
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
                         <div>
                           <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>{personName}&apos;s Contact</div>
