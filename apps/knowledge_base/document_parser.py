@@ -96,7 +96,6 @@ def _format_table_rows(table: list) -> str:
     has_header = len(cleaned_rows) > 1 and any(h for h in header) and len(header) >= 2
     lines = []
     if has_header:
-        lines.append(" | ".join(h or f"Col {idx + 1}" for idx, h in enumerate(header)))
         for row in cleaned_rows[1:]:
             row_parts = []
             for idx, cell in enumerate(row):
@@ -114,6 +113,67 @@ def _format_table_rows(table: list) -> str:
     return "\n".join(lines)
 
 
+_PAGE_NOISE_RE = re.compile(
+    r"^\s*(?:page\s*\d+(?:\s*(?:of|/)\s*\d+)?|[-–—]\s*\d+\s*[-–—]|\d+\s*/\s*\d+|\[page\s*\d+\]|\[table\s*\d+\])\s*$",
+    re.I,
+)
+
+
+def _strip_page_noise_lines(text: str) -> str:
+    kept = [ln for ln in (text or "").splitlines() if not _PAGE_NOISE_RE.match(ln)]
+    return "\n".join(kept).strip()
+
+
+def _strip_running_headers_footers(pages: list[dict]) -> list[dict]:
+    """Remove standalone page numbers and repeating multi-page header/footer lines."""
+    if not pages:
+        return pages
+
+    cleaned = []
+    for p in pages:
+        txt = _strip_page_noise_lines(re.sub(r"\r\n|\r", "\n", p.get("text") or ""))
+        cleaned.append({"page_number": p.get("page_number", 1), "text": txt})
+
+    if len(cleaned) < 2:
+        return cleaned
+
+    def _norm_edge(line: str) -> str:
+        return re.sub(r"\d+", "#", line.strip().lower())
+
+    top_counts: dict[str, int] = {}
+    bot_counts: dict[str, int] = {}
+    for p in cleaned:
+        lines = [ln.strip() for ln in p["text"].splitlines() if ln.strip()]
+        if not lines:
+            continue
+        first, last = lines[0], lines[-1]
+        if len(first) < 120 and "|" not in first:
+            k = _norm_edge(first)
+            top_counts[k] = top_counts.get(k, 0) + 1
+        if len(lines) > 1 and len(last) < 120 and "|" not in last:
+            k = _norm_edge(last)
+            bot_counts[k] = bot_counts.get(k, 0) + 1
+
+    min_repeat = max(2, len(cleaned) // 2)
+    repeating_tops = {k for k, cnt in top_counts.items() if cnt >= min_repeat}
+    repeating_bots = {k for k, cnt in bot_counts.items() if cnt >= min_repeat}
+
+    final_pages = []
+    for p in cleaned:
+        lines = [ln for ln in p["text"].splitlines()]
+        # Trim leading blank lines, check top repeating header
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        if lines and len(lines[0].strip()) < 120 and "|" not in lines[0] and _norm_edge(lines[0]) in repeating_tops:
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines and len(lines[-1].strip()) < 120 and "|" not in lines[-1] and _norm_edge(lines[-1]) in repeating_bots:
+            lines.pop()
+        final_pages.append({"page_number": p["page_number"], "text": "\n".join(lines).strip()})
+    return final_pages
+
+
 def _extract_pdf_pages(raw_bytes: bytes) -> tuple[list[dict], str]:
     """Extract per-page prose + tables from a PDF byte payload using pdfplumber with pypdf fallback."""
     pages: list[dict] = []
@@ -127,21 +187,36 @@ def _extract_pdf_pages(raw_bytes: bytes) -> tuple[list[dict], str]:
             for idx, page in enumerate(pdf.pages, start=1):
                 parts = []
                 try:
+                    tables = page.extract_tables() or []
+                except Exception:  # noqa: BLE001
+                    tables = []
+
+                table_blocks = []
+                table_cell_tokens: set[str] = set()
+                for tbl in tables:
+                    formatted = _format_table_rows(tbl)
+                    if formatted:
+                        table_blocks.append(formatted)
+                        for row in tbl:
+                            row_cells = [_clean_cell(c) for c in (row or []) if _clean_cell(c)]
+                            if len(row_cells) >= 2:
+                                table_cell_tokens.add(" ".join(row_cells).lower())
+
+                try:
                     prose = (page.extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
                 except Exception:  # noqa: BLE001
                     prose = ""
                 if prose:
-                    parts.append(prose)
+                    if table_cell_tokens:
+                        filtered_lines = [
+                            ln for ln in prose.splitlines()
+                            if re.sub(r"\s+", " ", ln).strip().lower() not in table_cell_tokens
+                        ]
+                        prose = "\n".join(filtered_lines).strip()
+                    if prose:
+                        parts.append(prose)
 
-                try:
-                    tables = page.extract_tables() or []
-                except Exception:  # noqa: BLE001
-                    tables = []
-                for t_idx, tbl in enumerate(tables, start=1):
-                    formatted = _format_table_rows(tbl)
-                    if formatted:
-                        parts.append(f"[Table {t_idx}]\n{formatted}")
-
+                parts.extend(table_blocks)
                 combined = "\n\n".join(parts).strip()
                 pages.append({"page_number": idx, "text": combined})
     except Exception as exc:  # noqa: BLE001
@@ -171,6 +246,7 @@ def _extract_pdf_pages(raw_bytes: bytes) -> tuple[list[dict], str]:
     if not pages:
         return [], "PDF contains 0 readable pages."
 
+    pages = _strip_running_headers_footers(pages)
     total_alnum = sum(len(re.findall(r"[A-Za-z0-9]", p["text"])) for p in pages)
     if total_alnum < 10:
         return [], (
@@ -217,47 +293,79 @@ def extract_pages_from_stream(file_stream, filename: str = "", content_type: str
     text = re.sub(r"\r\n|\r", "\n", text).strip()
     if is_binary_pdf_garbage(text):
         return _extract_pdf_pages(raw_bytes)
+    text = _strip_page_noise_lines(text)
     if len(re.findall(r"[A-Za-z0-9]", text)) < 5:
         return [], "Uploaded text file contains no readable content."
     return [{"page_number": 1, "text": text}], ""
 
 
-def chunk_pages(pages: list[dict], chunk_size: int = 850, overlap: int = 140) -> list[dict]:
-    """Split per-page text into line-respecting chunks carrying page_number and heading metadata."""
+def _is_section_heading(line: str) -> bool:
+    """Detect section headings inside PDF prose so unrelated neighboring topics split cleanly."""
+    s = (line or "").strip()
+    if not s or "|" in s or len(s) > 100:
+        return False
+    if re.match(r"^#{1,6}\s+\S+", s):
+        return True
+    if re.match(r"^(?:section|chapter|part|unit|topic|module|article)\s+\d+(?:\.\d+)*[:.\-–\s]+\S+", s, re.I):
+        return True
+    if re.match(r"^\d+(?:\.\d+){0,2}[.)]\s+[A-Z0-9][^\n]{2,80}$", s) and not (len(s) > 55 and s.endswith(".")):
+        return True
+    letters = re.findall(r"[A-Za-z]", s)
+    if 4 <= len(s) <= 75 and len(letters) >= 2 and s == s.upper() and not s.endswith((".", ",", ";")):
+        return True
+    return False
+
+
+def chunk_pages(pages: list[dict], chunk_size: int = 450, overlap: int = 80) -> list[dict]:
+    """Split per-page text along section headings (~400-500 chars with ~80-char overlap within sections)."""
     chunks: list[dict] = []
     chunk_idx = 0
 
     for page in pages:
         page_num = int(page.get("page_number") or 1)
-        raw = re.sub(r"\r\n|\r", "\n", page.get("text") or "").strip()
+        raw = _strip_page_noise_lines(re.sub(r"\r\n|\r", "\n", page.get("text") or ""))
         if not raw:
             continue
         lines = [ln.rstrip() for ln in raw.split("\n")]
-        first_non_empty = next((ln.strip() for ln in lines if ln.strip()), "")
-        heading = first_non_empty[:240]
+        first_non_empty = next((ln.strip().lstrip("# ").strip() for ln in lines if ln.strip()), "")
+        current_heading = first_non_empty[:240]
 
         current_lines: list[str] = []
         current_len = 0
 
+        def _flush_chunk(body_lines: list[str], heading_text: str):
+            nonlocal chunk_idx
+            body = "\n".join(body_lines).strip()
+            if not body:
+                return
+            chunks.append(
+                {
+                    "chunk_index": chunk_idx,
+                    "page_number": page_num,
+                    "heading": heading_text[:240],
+                    "content": body,
+                    "normalized_content": normalize_text(body),
+                    "token_estimate": max(1, len(body) // 4),
+                }
+            )
+            chunk_idx += 1
+
         for ln in lines:
             stripped = ln.strip()
+            if _is_section_heading(stripped):
+                if current_lines:
+                    _flush_chunk(current_lines, current_heading)
+                    current_lines = []
+                    current_len = 0
+                current_heading = stripped.lstrip("# ").strip()[:240]
+                current_lines = [ln]
+                current_len = len(ln) + 1
+                continue
+
             add_len = len(ln) + 1
             if current_lines and current_len + add_len > chunk_size:
-                body = "\n".join(current_lines).strip()
-                if body:
-                    chunks.append(
-                        {
-                            "chunk_index": chunk_idx,
-                            "page_number": page_num,
-                            "heading": heading,
-                            "content": body,
-                            "normalized_content": normalize_text(body),
-                            "token_estimate": max(1, len(body) // 4),
-                        }
-                    )
-                    chunk_idx += 1
+                _flush_chunk(current_lines, current_heading)
 
-                # Keep trailing lines within overlap budget
                 overlap_lines: list[str] = []
                 overlap_len = 0
                 for prev_ln in reversed(current_lines):
@@ -271,32 +379,27 @@ def chunk_pages(pages: list[dict], chunk_size: int = 850, overlap: int = 140) ->
                 current_lines.append(ln)
                 current_len += add_len
 
-        tail = "\n".join(current_lines).strip()
-        if tail:
-            chunks.append(
-                {
-                    "chunk_index": chunk_idx,
-                    "page_number": page_num,
-                    "heading": heading,
-                    "content": tail,
-                    "normalized_content": normalize_text(tail),
-                    "token_estimate": max(1, len(tail) // 4),
-                }
-            )
-            chunk_idx += 1
+        if current_lines:
+            _flush_chunk(current_lines, current_heading)
 
     return chunks
 
 
-def digest_uploaded_document(doc, *, manual_text: str = ""):
-    """Parse file stream (local or Supabase S3) or manual text and persist indexed DocumentChunks."""
+def digest_uploaded_document(doc, *, manual_text: str = "", raw_bytes: bytes | None = None, filename: str = ""):
+    """Parse uploaded bytes, file stream (local or S3), or manual text and persist focused DocumentChunks."""
     from .models import DocumentChunk, UploadedDocument
 
     pages: list[dict] = []
     err_reason = ""
 
-    clean_manual = (manual_text or "").strip()
-    if clean_manual and not is_binary_pdf_garbage(clean_manual):
+    clean_manual = _strip_page_noise_lines((manual_text or "").strip())
+    if raw_bytes:
+        pages, err_reason = extract_pages_from_stream(
+            io.BytesIO(raw_bytes),
+            filename=filename or getattr(getattr(doc, "file", None), "name", "") or doc.title,
+            content_type=doc.content_type or "",
+        )
+    elif clean_manual and not is_binary_pdf_garbage(clean_manual):
         pages = [{"page_number": 1, "text": clean_manual}]
     elif doc.file:
         try:
@@ -309,13 +412,17 @@ def digest_uploaded_document(doc, *, manual_text: str = ""):
         except Exception as exc:  # noqa: BLE001
             err_reason = f"Could not open stored document file: {str(exc)[:220]}"
     elif doc.extracted_text and not is_binary_pdf_garbage(doc.extracted_text):
-        pages = [{"page_number": 1, "text": doc.extracted_text.strip()}]
+        cleaned_existing = _strip_page_noise_lines(doc.extracted_text.strip())
+        if cleaned_existing:
+            pages = [{"page_number": 1, "text": cleaned_existing}]
+        else:
+            err_reason = "Stored document contains no readable content."
     elif doc.extracted_text and is_binary_pdf_garbage(doc.extracted_text):
         err_reason = "Stored document contains raw binary PDF bytes and no file stream to re-parse. Please re-upload the PDF."
     else:
         err_reason = "No document file or text content available to digest."
 
-    chunks_data = chunk_pages(pages) if pages else []
+    chunks_data = chunk_pages(pages, chunk_size=450, overlap=80) if pages else []
 
     doc.chunks.all().delete()
     if chunks_data:
@@ -334,7 +441,7 @@ def digest_uploaded_document(doc, *, manual_text: str = ""):
             ]
         )
         doc.extracted_text = "\n\n".join(
-            f"[Page {p['page_number']}]\n{p['text']}" for p in pages if (p.get("text") or "").strip()
+            p["text"] for p in pages if (p.get("text") or "").strip()
         ).strip()
         doc.page_count = len(pages)
         doc.chunk_count = len(chunks_data)
@@ -361,3 +468,42 @@ def digest_uploaded_document(doc, *, manual_text: str = ""):
         ]
     )
     return doc
+
+
+def create_and_digest_uploaded_document(*, file_obj=None, manual_text: str = "", **doc_kwargs):
+    """Persist an UploadedDocument (tolerating read-only filesystems) and digest it immediately."""
+    from .models import UploadedDocument
+
+    raw_bytes = None
+    file_name = ""
+    if file_obj is not None:
+        file_name = getattr(file_obj, "name", "") or ""
+        try:
+            if hasattr(file_obj, "seek"):
+                file_obj.seek(0)
+            raw_bytes = file_obj.read()
+            if hasattr(file_obj, "seek"):
+                file_obj.seek(0)
+        except Exception:  # noqa: BLE001
+            raw_bytes = None
+
+    create_fields = dict(doc_kwargs)
+    create_fields.setdefault("extracted_text", "")
+    create_fields.setdefault("chunk_count", 0)
+    create_fields.setdefault("status", UploadedDocument.DocStatus.PENDING)
+    create_fields.setdefault(
+        "file_size_bytes",
+        len(raw_bytes) if raw_bytes is not None else (getattr(file_obj, "size", 0) if file_obj else len((manual_text or "").encode("utf-8"))),
+    )
+    create_fields.setdefault(
+        "content_type",
+        (getattr(file_obj, "content_type", "") or "application/pdf") if file_obj else "text/plain",
+    )
+
+    try:
+        doc = UploadedDocument.objects.create(file=file_obj, **create_fields)
+    except OSError:
+        logger.warning("File storage unavailable (read-only filesystem); digesting %s directly into DB chunks", file_name or create_fields.get("title"))
+        doc = UploadedDocument.objects.create(file=None, **create_fields)
+
+    return digest_uploaded_document(doc, manual_text=manual_text, raw_bytes=raw_bytes, filename=file_name)

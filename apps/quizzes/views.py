@@ -711,8 +711,7 @@ class StaffCourseNotesView(APIView):
         return ok([{"id": d.id, "title": d.title, "chunk_count": d.chunk_count, "excerpt": d.extracted_text[:280], "created_at": d.created_at} for d in docs])
 
     def post(self, request, course_id):
-        from apps.knowledge_base.document_parser import digest_uploaded_document
-        from apps.knowledge_base.models import UploadedDocument
+        from apps.knowledge_base.document_parser import create_and_digest_uploaded_document
 
         course = generics.get_object_or_404(Course, pk=course_id)
         if not _check_course_instructor(request.user, course):
@@ -724,21 +723,16 @@ class StaffCourseNotesView(APIView):
             title = file_obj.name.rsplit(".", 1)[0][:200] or file_obj.name[:200]
         if not title or not (raw_text or file_obj):
             return Response({"success": False, "message": "Note title and content/file are required."}, status=400)
-        doc = UploadedDocument.objects.create(
+        doc = create_and_digest_uploaded_document(
+            file_obj=file_obj,
+            manual_text=raw_text,
             title=title,
-            file=file_obj,
-            extracted_text=raw_text,
-            chunk_count=0,
-            file_size_bytes=file_obj.size if file_obj else len(raw_text.encode("utf-8")),
-            content_type=getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain",
-            status=UploadedDocument.DocStatus.PENDING,
             institution_type=course.institution_type,
             category_name="Lecture Notes",
             campus="ALL",
             course=course,
             uploaded_by=request.user,
         )
-        digest_uploaded_document(doc, manual_text=raw_text)
         return ok(
             {
                 "id": doc.id,
@@ -747,6 +741,7 @@ class StaffCourseNotesView(APIView):
                 "status": doc.status,
                 "page_count": doc.page_count,
                 "chunk_count": doc.chunk_count,
+                "chunks_indexed": doc.chunk_count,
                 "error_message": doc.error_message,
             },
             "Lecture notes uploaded",

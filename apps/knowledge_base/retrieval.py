@@ -275,21 +275,31 @@ def search_document_chunks(
     weighted_terms = [(t, 1.0) for t in base_terms] + [
         (t, 0.35) for t in search_terms if t not in base_terms
     ]
+    code_tokens = [
+        c.lower()
+        for c in re.findall(r"\b[a-zA-Z]{2,6}[-\s]?\d{2,4}(?:-\d+)?\b", clean_q)
+    ]
     preferred_campus = (explicit_campus or mentioned_campus or user_campus).lower()
 
     scored: list[tuple[float, DocumentChunk]] = []
     seen_texts: set[str] = set()
+    sig_3 = [t for t in base_terms if len(t) >= 3]
     for ch in candidates:
         doc = ch.document
         title_blob = f"{doc.title} {doc.category_name} {ch.heading}".strip()
         base_score = grounding.support_score(weighted_terms, title_blob, ch.content)
         norm_body = ch.normalized_content or normalize_text(ch.content)
+        norm_heading = normalize_text(f"{ch.heading} {doc.title}")
+
+        heading_matches = sum(1 for t in sig_3 if t in norm_heading)
+        heading_bonus = round(0.18 * (heading_matches / max(1, len(sig_3))), 4) if heading_matches else 0.0
+        exact_code_bonus = 0.18 if (code_tokens and any(c in ch.content.lower() or c in doc.title.lower() for c in code_tokens)) else 0.0
         phrase_bonus = 0.14 if (len(base_terms) >= 2 and " ".join(base_terms[:2]) in norm_body) else 0.0
         campus_val = (doc.campus or "ALL").strip()
         campus_bonus = 0.12 if (preferred_campus and campus_val.lower() == preferred_campus) else 0.0
-        # Slight penalty if another specific campus was returned without explicit mention
-        total_score = round(min(1.0, base_score + phrase_bonus + campus_bonus), 4)
-        if total_score < 0.18:
+
+        total_score = round(min(1.0, base_score + heading_bonus + exact_code_bonus + phrase_bonus + campus_bonus), 4)
+        if total_score < 0.28:
             continue
         dedup_key = f"{doc.id}:{ch.page_number}:{norm_body[:90]}"
         if dedup_key in seen_texts:
@@ -297,10 +307,21 @@ def search_document_chunks(
         seen_texts.add(dedup_key)
         scored.append((total_score, ch))
 
+    if not scored:
+        return []
+
     scored.sort(key=lambda item: item[0], reverse=True)
+    top_score, top_ch = scored[0]
+    min_rel_score = max(0.28, top_score * 0.58)
+    focused = [
+        (score, ch)
+        for score, ch in scored
+        if score >= min_rel_score
+        or (ch.document_id == top_ch.document_id and ch.heading and ch.heading == top_ch.heading and score >= 0.28)
+    ]
 
     results = []
-    for score, ch in scored[:limit]:
+    for score, ch in focused[:limit]:
         doc = ch.document
         doc_campus = (doc.campus or "ALL").strip() or "ALL"
         results.append(
@@ -310,6 +331,7 @@ def search_document_chunks(
                 "document_id": doc.id,
                 "public_id": str(doc.public_id),
                 "title": doc.title,
+                "heading": ch.heading or "",
                 "page_number": ch.page_number,
                 "chunk_index": ch.chunk_index,
                 "campus": doc_campus,
@@ -319,7 +341,7 @@ def search_document_chunks(
                     if doc.course
                     else (doc.department_scope or doc.category_name or "Knowledge Base")
                 ),
-                "source_name": f"{doc.title} (Page {ch.page_number})",
+                "source_name": doc.title,
                 "verified_date": doc.updated_at.date().isoformat() if doc.updated_at else "",
                 "score": score,
                 "text": ch.content[:2400],

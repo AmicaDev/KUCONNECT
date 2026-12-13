@@ -272,35 +272,27 @@ class DocumentUploadView(APIView):
     permission_classes = [IsKnowledgeManager]
 
     def post(self, request):
-        from .document_parser import digest_uploaded_document
+        from .document_parser import create_and_digest_uploaded_document
         from .models import UploadedDocument
         from .serializers import UploadedDocumentSerializer
 
         file_obj = request.FILES.get("file")
         title = (request.data.get("title") or "").strip()
         if not title and file_obj:
-            title = file_obj.name[:200]
+            title = file_obj.name.rsplit(".", 1)[0][:200] or file_obj.name[:200]
         title = title or "Uploaded University Document"
         raw_text = (request.data.get("text") or request.data.get("extracted_text") or "").strip()
         campus = _normalize_doc_campus(request.data.get("campus"))
         category_name = (request.data.get("category_name") or "").strip()[:100]
 
-        content_type = getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain"
-        size = file_obj.size if file_obj else len(raw_text.encode("utf-8"))
-
-        doc = UploadedDocument.objects.create(
+        doc = create_and_digest_uploaded_document(
+            file_obj=file_obj,
+            manual_text=raw_text,
             title=title[:200],
-            file=file_obj,
-            extracted_text=raw_text,
-            chunk_count=0,
-            file_size_bytes=size,
-            content_type=content_type or "text/plain",
             campus=campus,
             category_name=category_name,
-            status=UploadedDocument.DocStatus.PENDING,
             uploaded_by=request.user,
         )
-        digest_uploaded_document(doc, manual_text=raw_text)
         msg = (
             f"Document digested ({doc.page_count} page(s), {doc.chunk_count} chunk(s))"
             if doc.status == UploadedDocument.DocStatus.READY
@@ -524,6 +516,7 @@ def _serialize_rag_doc(doc):
         "course_id": doc.course_id,
         "course_code": doc.course.code if doc.course else "",
         "chunk_count": doc.chunk_count,
+        "chunks_indexed": doc.chunk_count,
         "file_size_bytes": doc.file_size_bytes,
         "content_type": doc.content_type,
         "uploaded_by": doc.uploaded_by.username if doc.uploaded_by else "",
@@ -566,7 +559,7 @@ class RagDocumentManageView(APIView):
         return ok([_serialize_rag_doc(d) for d in qs[:80]])
 
     def post(self, request):
-        from .document_parser import digest_uploaded_document
+        from .document_parser import create_and_digest_uploaded_document
         from .models import UploadedDocument
 
         title = (request.data.get("title") or "").strip()[:200]
@@ -593,16 +586,12 @@ class RagDocumentManageView(APIView):
         if not raw_text and not file_obj:
             return Response({"success": False, "message": "Provide document text or upload a file."}, status=400)
 
-        doc = UploadedDocument.objects.create(
+        doc = create_and_digest_uploaded_document(
+            file_obj=file_obj,
+            manual_text=raw_text,
             title=title,
-            file=file_obj,
-            extracted_text=raw_text,
-            chunk_count=0,
-            file_size_bytes=file_obj.size if file_obj else len(raw_text.encode("utf-8")),
-            content_type=getattr(file_obj, "content_type", "text/plain") if file_obj else "text/plain",
             campus=campus,
             category_name=category_name,
-            status=UploadedDocument.DocStatus.PENDING,
             approval_status=approval_status,
             effective_from=effective_from,
             valid_until=valid_until,
@@ -611,7 +600,6 @@ class RagDocumentManageView(APIView):
             course_id=course_id,
             uploaded_by=request.user,
         )
-        digest_uploaded_document(doc, manual_text=raw_text)
 
         notified = 0
         if (
@@ -745,6 +733,7 @@ class RagReindexAllView(APIView):
                     "status": doc.status,
                     "page_count": doc.page_count,
                     "chunk_count": doc.chunk_count,
+                    "chunks_indexed": doc.chunk_count,
                     "error_message": doc.error_message,
                 }
             )

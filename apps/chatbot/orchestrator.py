@@ -496,6 +496,79 @@ def _build_chunk_refs(doc_chunks: list[dict]) -> tuple[list[dict], list[dict]]:
     return context_sources, refs
 
 
+_PDF_MARKER_RE = re.compile(r"^\s*(?:\[page\s*\d+\]|\[table\s*\d+\]|page\s*\d+(?:\s*(?:of|/)\s*\d+)?)\s*$", re.I)
+
+
+def synthesize_focused_pdf_reply(query_text: str, doc_chunks: list[dict]) -> str:
+    """Synthesize a clean, focused, bulleted reply from relevant PDF chunks without raw page dumps."""
+    top_doc = doc_chunks[0]
+    top_doc_id = top_doc.get("document_id")
+    same_doc_chunks = [c for c in doc_chunks if c.get("document_id") == top_doc_id] or [top_doc]
+
+    sig_terms = grounding.significant_terms(query_text)
+    expanded = set(sig_terms)
+    for t in sig_terms:
+        expanded.add(grounding.stem(t))
+    code_tokens = [c.lower() for c in re.findall(r"\b[a-zA-Z]{2,6}[-\s]?\d{2,4}(?:-\d+)?\b", query_text)]
+
+    candidate_lines: list[tuple[float, str]] = []
+    seen_norm: set[str] = set()
+    for chunk_rank, ch in enumerate(same_doc_chunks[:3]):
+        heading = (ch.get("heading") or "").strip()
+        heading_low = normalize_text(heading)
+        for raw_ln in (ch.get("text") or "").splitlines():
+            ln = raw_ln.strip()
+            if not ln or _PDF_MARKER_RE.match(ln):
+                continue
+            # Split non-table prose paragraphs into individual sentences so unrelated sentences are dropped
+            units = [ln] if "|" in ln else [s.strip() for s in re.split(r"(?<=[.!?])\s+", ln) if s.strip()]
+            for unit in units:
+                if _PDF_MARKER_RE.match(unit):
+                    continue
+                unit_low = normalize_text(unit)
+                if not unit_low or unit_low in seen_norm:
+                    continue
+                # Skip unrelated standalone heading lines unless they match the query
+                is_heading_line = bool(heading_low and unit_low == heading_low and "|" not in unit)
+                hits = sum(1 for t in expanded if len(t) >= 2 and (t in unit_low or grounding.stem(t) in unit_low))
+                code_hits = sum(2 for code in code_tokens if code in unit.lower())
+                score = hits + code_hits - (chunk_rank * 0.25)
+                if is_heading_line and hits == 0 and code_hits == 0:
+                    continue
+                if score > 0:
+                    seen_norm.add(unit_low)
+                    candidate_lines.append((score, unit))
+
+    if not candidate_lines:
+        for raw_ln in (top_doc.get("text") or "").splitlines():
+            ln = raw_ln.strip()
+            if not ln or _PDF_MARKER_RE.match(ln):
+                continue
+            ln_low = normalize_text(ln)
+            if ln_low and ln_low not in seen_norm:
+                seen_norm.add(ln_low)
+                candidate_lines.append((0.1, ln))
+            if len(candidate_lines) >= 4:
+                break
+
+    candidate_lines.sort(key=lambda item: item[0], reverse=True)
+    chosen_lines = [line for _, line in candidate_lines[:6]]
+    bullets = []
+    total_chars = 0
+    for line in chosen_lines:
+        clean_line = line.lstrip("-*• ").strip()
+        if "|" in clean_line:
+            clean_line = "; ".join(seg.strip() for seg in clean_line.split("|") if seg.strip())
+        bullet = f"- {clean_line}"
+        if total_chars + len(bullet) > 780 and bullets:
+            break
+        bullets.append(bullet)
+        total_chars += len(bullet)
+
+    body = "\n".join(bullets) if bullets else extract_text(top_doc.get("text", ""), limit=500)
+    return f"Here is the relevant information for your enquiry:\n\n{body}\n\nSource: {top_doc['title']}"
+
+
 def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc_chunks, faq_chosen=None) -> Reply:
     """Answer directly from top digested Knowledge Base PDF chunks (with optional strong FAQ context)."""
     context_sources, refs = _build_chunk_refs(doc_chunks[:3])
@@ -522,7 +595,11 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
     if not isinstance(provider, FallbackProvider):
         system_prompt = (
             (cfg.system_prompt or DEFAULT_SYSTEM_PROMPT)
-            + "\n\nWhen answering from uploaded Knowledge Base PDFs or circulars, cite the exact document title and page number."
+            + "\n\nSYNTHESIS & FOCUS RULES:\n"
+            + "- Answer ONLY the specific question or topic asked by the user; strictly ignore unrelated neighboring sections or topics.\n"
+            + "- Synthesize a clean, student-friendly, structured explanation (or clean bulleted schedule/fee breakdown) in your own words.\n"
+            + "- NEVER copy-paste raw PDF page dumps, headers, or footers.\n"
+            + f"- End with at most ONE compact reference line: Source: {top_doc['title']}"
         )
         cohort_ctx = _student_cohort_context(session)
         if cohort_ctx:
@@ -548,9 +625,28 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
                 f"{s['title']} Page {s.get('page_number', '')} 1999 https://www.ku.ac.ug https://eportal.ku.ac.ug"
                 for s in context_sources
             ]
-            if injection.output_is_safe(resp.text, system_prompt) and grounding.check_answer(resp.text, allowed_blobs, text).ok:
+            is_educational_doc = (
+                top_doc.get("category") in ("lecture notes", "notes", "tutorial")
+                or (
+                    is_cs_fundamental_query(text)
+                    and not any(k in text.lower() for k in ("fee", "tuition", "bank", "bursar", "timetable", "exam", "circular"))
+                )
+            )
+            allowed_blob_str = " ".join([*allowed_blobs, text])
+            if is_educational_doc:
+                grounding_ok = (
+                    not (grounding._emails(resp.text) - grounding._emails(allowed_blob_str))
+                    and not (grounding._links(resp.text) - grounding._links(allowed_blob_str))
+                )
+            else:
+                grounding_ok = grounding.check_answer(resp.text, allowed_blobs, text).ok
+
+            if injection.output_is_safe(resp.text, system_prompt) and grounding_ok:
+                ans = resp.text.strip()
+                if "source:" not in ans.lower():
+                    ans = f"{ans}\n\nSource: {top_doc['title']}"
                 return Reply(
-                    resp.text,
+                    ans,
                     intent=ENQUIRY,
                     band="high",
                     score=top_score,
@@ -564,11 +660,7 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
         except ProviderError as exc:
             _log_call(provider, session, ok=False, error_kind=exc.kind, started=started)
 
-    # Deterministic grounded excerpt fallback combining up to top 2 matching PDF pages
-    excerpts = []
-    for ch in doc_chunks[:2]:
-        excerpts.append(f"**{ch['title']} (Page {ch.get('page_number', 1)})**\n{extract_text(ch['text'], limit=1100)}")
-    fallback_body = "\n\n".join(excerpts)
+    fallback_body = synthesize_focused_pdf_reply(text, doc_chunks)
     return Reply(
         fallback_body,
         intent=ENQUIRY,
@@ -763,7 +855,17 @@ def _answer_cs_tutor(session, user_message, text, lang, cfg) -> Reply:
     _log_call(provider, session, ok=True, response=response, started=started)
     answer_text = response.text
     if not injection.output_is_safe(answer_text, CS_TUTOR_SYSTEM_PROMPT):
-        return _fallback_reply(lang, cfg, meta={"blocked": "unsafe_output"})
+        return Reply(
+            _builtin_tutor_fallback(text),
+            intent=ENQUIRY,
+            band="medium",
+            score=0.8,
+            grounded=True,
+            topic="Academic & CS Tutor",
+            provider="fallback",
+            language=lang,
+            meta={"cs_tutor": True, "blocked": "unsafe_output", "built_in_tutor": True},
+        )
     return Reply(
         answer_text,
         intent=ENQUIRY,
@@ -804,7 +906,7 @@ def _build_reply(session, user_message, text, lang, cfg, use_cache) -> Reply:
         ku in (text or "").lower() for ku in ("kampala university", "tuition", "bursar", "ggaba", "luwero", "jinja", "masaka", "mutundwe")
     ):
         pdf_hits = search_document_chunks(text, user=getattr(session, "user", None), limit=4)
-        if pdf_hits and pdf_hits[0]["score"] >= max(0.35, cfg.threshold_medium):
+        if pdf_hits and pdf_hits[0]["score"] >= max(0.30, cfg.threshold_low):
             return _answer_enquiry(session, user_message, text, lang, cfg, use_cache, pre_chunks=pdf_hits)
         return _answer_cs_tutor(session, user_message, text, lang, cfg)
     return _answer_enquiry(session, user_message, text, lang, cfg, use_cache)

@@ -175,6 +175,8 @@ class GapCreateFAQSerializer(serializers.Serializer):
 
 
 class UploadedDocumentSerializer(serializers.ModelSerializer):
+    chunks_indexed = serializers.IntegerField(source="chunk_count", read_only=True)
+
     class Meta:
         from .models import UploadedDocument
         model = UploadedDocument
@@ -185,6 +187,7 @@ class UploadedDocumentSerializer(serializers.ModelSerializer):
             "file",
             "extracted_text",
             "chunk_count",
+            "chunks_indexed",
             "page_count",
             "file_size_bytes",
             "content_type",
@@ -201,6 +204,7 @@ class UploadedDocumentSerializer(serializers.ModelSerializer):
             "id",
             "public_id",
             "chunk_count",
+            "chunks_indexed",
             "page_count",
             "file_size_bytes",
             "error_message",

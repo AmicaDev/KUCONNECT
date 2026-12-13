@@ -173,26 +173,29 @@ export function ChatbotPage({
                 <div className={`msg-bubble-col ${isUser ? "me" : ""}`}>
                   <div className={`msg-bubble ${isUser ? "me" : "other"}`} style={chatTypography}>
                     <div style={{ whiteSpace: "pre-wrap", ...chatTypography }}>{m.content}</div>
-                    {!isUser && Array.isArray(m.sources) && m.sources.length > 0 && (
-                      <div
-                        style={{
-                          marginTop: "10px",
-                          paddingTop: "8px",
-                          borderTop: "1px solid var(--border-color)",
-                          fontSize: "11.5px",
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        <strong>Verified Sources:</strong>{" "}
-                        {m.sources.map((src, idx) => (
-                          <span key={idx}>
-                            {src.source_name ||
-                              (src.page_number ? `${src.title} (Page ${src.page_number})` : src.title)}
-                            {idx < m.sources.length - 1 ? " · " : ""}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    {!isUser && Array.isArray(m.sources) && m.sources.length > 0 && (() => {
+                      const uniqueSources = [];
+                      const seenSrc = new Set();
+                      for (const src of m.sources) {
+                        const label = src.title || src.source_name || "Kampala University Document";
+                        if (seenSrc.has(label)) continue;
+                        seenSrc.add(label);
+                        uniqueSources.push(label);
+                      }
+                      return (
+                        <div
+                          style={{
+                            marginTop: "10px",
+                            paddingTop: "8px",
+                            borderTop: "1px solid var(--border-color)",
+                            fontSize: "11.5px",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          <strong>Source:</strong> {uniqueSources.join(" · ")}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div
                     style={{

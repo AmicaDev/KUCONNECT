@@ -307,14 +307,24 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
                       </span>
                       <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
                         {d.campus || "ALL"} · {d.category_name || d.institution_type} · {d.approval_status} ·{" "}
-                        {d.page_count ? `${d.page_count} pg · ` : ""}{d.chunk_count} chunks
+                        {d.page_count ? `${d.page_count} pg · ` : ""}{d.chunks_indexed ?? d.chunk_count} chunks indexed
                         {d.valid_until ? ` · Valid until ${d.valid_until}` : ""}
                         {d.is_expired ? " · EXPIRED" : ""}
                         {d.is_archived ? " · ARCHIVED" : ""}
                       </div>
                       {isFailed && d.error_message && (
-                        <div style={{ fontSize: "11.5px", color: "#dc2626", marginTop: "3px" }}>
-                          {d.error_message}
+                        <div
+                          style={{
+                            fontSize: "11.5px",
+                            color: "#dc2626",
+                            background: "rgba(220,38,38,0.08)",
+                            padding: "6px 9px",
+                            borderRadius: "8px",
+                            marginTop: "6px",
+                            fontWeight: 600,
+                          }}
+                        >
+                          PDF Extraction Warning: {d.error_message}
                         </div>
                       )}
                     </div>

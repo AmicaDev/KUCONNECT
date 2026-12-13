@@ -13,6 +13,7 @@ a an the is are was were be been am do does did have has had i me my mine we our
 their this that these those there here to of in on at for from with about as by and or but if so than then
 what which who whom whose when where why how much many can could would should will shall may might
 please tell know want wanted need like help get give show let also just any some really very
+make understand explain clarify summarize summary saying say teach mean means meaning
 hi hello hey thanks thank
 ni ya wa kwa na la za je kuhusu gani nini wapi lini vipi tafadhali naweza ninaweza nataka ninataka mimi yangu
 unaweza hapa huko sana

@@ -2020,6 +2020,149 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertEqual(circ_chat.status_code, 201)
         self.assertIn("15 October", circ_chat.json()["data"]["assistant_message"]["content"])
 
+    def test_pdf_focused_chunking_synthesis_and_readonly_storage(self):
+        """Verify header/footer stripping, section-level chunking, off-topic isolation, synthesis, and OSError fallback."""
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.knowledge_base.models import DocumentChunk, UploadedDocument
+
+        kb_admin = User.objects.create_user(
+            username="kb_synthesis_admin",
+            email="kbsynth@ku.ac.ug",
+            password="Password123!",
+            role=User.Role.KNOWLEDGE_ADMIN,
+            is_staff=True,
+        )
+
+        # 1. Multi-section Timetable & Policy PDF with running headers/footers across 2 pages
+        timetable_pdf = self._build_minimal_pdf(
+            [
+                [
+                    "KAMPALA UNIVERSITY OFFICIAL CIRCULAR",
+                    "1. BIT 3102 EXAM TIMETABLE",
+                    "Course BIT 3102 Distributed Systems Exam Date is Wednesday 18 December 09:00 AM at Room G-204.",
+                    "2. LIBRARY BORROWING RULES",
+                    "Students may borrow at most 3 textbooks for 7 days and late fines are UGX 2,000 per day.",
+                    "Page 1 of 2",
+                ],
+                [
+                    "KAMPALA UNIVERSITY OFFICIAL CIRCULAR",
+                    "3. RETAKE AND SUPPLEMENTARY FEES",
+                    "Undergraduate retake fee per paper is UGX 100,000 paid before examination permit issuance.",
+                    "Page 2 of 2",
+                ],
+            ]
+        )
+        self.client.force_authenticate(user=kb_admin)
+        up1 = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "2026 Exam Timetable & Policy",
+                "campus": "ALL",
+                "category_name": "Timetable",
+                "approval_status": "APPROVED",
+                "file": SimpleUploadedFile("2026_exam_timetable.pdf", timetable_pdf, content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(up1.status_code, 201)
+        d1 = up1.json()["data"]
+        self.assertEqual(d1["status"], "READY")
+        self.assertGreaterEqual(d1["chunks_indexed"], 3)
+
+        # Verify running headers/footers stripped and headings split into separate chunks
+        chunk_contents = list(
+            DocumentChunk.objects.filter(document_id=d1["id"]).values_list("heading", "content")
+        )
+        all_chunk_blob = "\n".join(c for _, c in chunk_contents)
+        self.assertNotIn("Page 1 of 2", all_chunk_blob)
+        self.assertNotIn("KAMPALA UNIVERSITY OFFICIAL CIRCULAR", all_chunk_blob)
+        self.assertTrue(any("BIT 3102" in h and "LIBRARY" not in c for h, c in chunk_contents))
+
+        # 2. Multi-section Python Lecture Notes PDF
+        notes_pdf = self._build_minimal_pdf(
+            [
+                [
+                    "1. Python Variables",
+                    "Python variables store values dynamically without explicit type declarations like int x = 5.",
+                    "2. Functions in Python",
+                    "A Python function is defined with the def keyword, accepts parameters, and returns results using return.",
+                    "Using return sends a computed value back to the caller cleanly.",
+                    "Page 1 of 1",
+                ]
+            ]
+        )
+        up2 = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "Python Lecture Notes",
+                "campus": "ALL",
+                "category_name": "Lecture Notes",
+                "approval_status": "APPROVED",
+                "file": SimpleUploadedFile("python_lecture_notes.pdf", notes_pdf, content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(up2.status_code, 201)
+        self.assertEqual(up2.json()["data"]["status"], "READY")
+
+        # 3. Student queries specific topic -> receives synthesized focused answer with no off-topic spillover
+        self.client.force_authenticate(user=self.alice)
+        q_exam = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "When is the BIT 3102 exam?"},
+            format="json",
+        )
+        self.assertEqual(q_exam.status_code, 201)
+        exam_ans = q_exam.json()["data"]["assistant_message"]["content"]
+        self.assertIn("18 December", exam_ans)
+        self.assertIn("G-204", exam_ans)
+        self.assertIn("Source: 2026 Exam Timetable & Policy", exam_ans)
+        self.assertNotIn("LIBRARY BORROWING RULES", exam_ans)
+        self.assertNotIn("Page 1 of 2", exam_ans)
+        self.assertNotIn("[Table", exam_ans)
+
+        q_fn = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "Make me understand functions in Python"},
+            format="json",
+        )
+        self.assertEqual(q_fn.status_code, 201)
+        fn_ans = q_fn.json()["data"]["assistant_message"]["content"]
+        self.assertIn("def", fn_ans.lower())
+        self.assertIn("return", fn_ans.lower())
+        self.assertIn("Source: Python Lecture Notes", fn_ans)
+        self.assertNotIn("Python Variables", fn_ans)
+
+        # 4. Read-only filesystem (OSError on file storage save) still digests PDF bytes cleanly
+        ro_pdf = self._build_minimal_pdf([["Bursar Fees Notice: Semester functional fee is UGX 250,000."]])
+        self.client.force_authenticate(user=kb_admin)
+        orig_create = UploadedDocument.objects.create
+
+        def _fail_first_file_save(*args, **kwargs):
+            if kwargs.get("file") is not None:
+                raise OSError("Read-only file system")
+            return orig_create(*args, **kwargs)
+
+        with patch.object(UploadedDocument.objects, "create", side_effect=_fail_first_file_save):
+            ro_res = self.client.post(
+                "/api/v1/knowledge/rag-documents/",
+                {
+                    "title": "ReadOnly Functional Fee Notice",
+                    "campus": "ALL",
+                    "category_name": "Fees",
+                    "approval_status": "APPROVED",
+                    "file": SimpleUploadedFile("readonly_fee.pdf", ro_pdf, content_type="application/pdf"),
+                },
+                format="multipart",
+            )
+        self.assertEqual(ro_res.status_code, 201)
+        ro_data = ro_res.json()["data"]
+        self.assertEqual(ro_data["status"], "READY")
+        self.assertGreater(ro_data["chunks_indexed"], 0)
+        self.assertIn("250,000", UploadedDocument.objects.get(id=ro_data["id"]).extracted_text)
+
+
 
 
 
