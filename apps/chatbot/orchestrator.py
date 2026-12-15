@@ -19,7 +19,7 @@ from . import canned, grounding, injection
 from .intents import ENQUIRY, ESCALATION, INJECTION, detect_intent
 from .language import detect_language
 from .models import AIProviderLog, AISettings
-from .prompts import CS_TUTOR_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
+from .prompts import CS_TUTOR_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, TIMETABLE_PROSE_RULES
 from .providers import (
     AIProvider,
     FallbackProvider,
@@ -314,7 +314,12 @@ def _student_cohort_context(session) -> str:
         parts.append(f"Year of Study: Year {prof.year_of_study}")
     if not parts:
         return ""
-    return "Logged-in Student Context (" + "; ".join(parts) + "). Tailor campus/faculty guidance accordingly when relevant."
+    year_hint = (
+        f" When answering timetable or schedule queries, automatically prioritize Year {prof.year_of_study} entries unless the student asks about another year."
+        if prof.year_of_study
+        else " When answering timetable or schedule queries without a specified year, clearly state which year each session belongs to."
+    )
+    return "Logged-in Student Context (" + "; ".join(parts) + "). Tailor campus/faculty guidance accordingly when relevant." + year_hint
 
 
 def _builtin_ku_institutional_reply(text: str) -> str | None:
@@ -498,12 +503,668 @@ def _build_chunk_refs(doc_chunks: list[dict]) -> tuple[list[dict], list[dict]]:
 
 _PDF_MARKER_RE = re.compile(r"^\s*(?:\[page\s*\d+\]|\[table\s*\d+\]|page\s*\d+(?:\s*(?:of|/)\s*\d+)?)\s*$", re.I)
 
+_STRONG_SCHEDULE_RE = re.compile(
+    r"\b(timetable|time\s*table|schedule|lecture|lectures|exam|exams|examination|venue|venues|"
+    r"lecturer|lecturers|taught\s+by|who\s+teaches|teaches|course\s+unit|"
+    r"what\s+do\s+we\s+study|what\s+classes|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+    re.I,
+)
+_DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_DAY_ABBREVS = {
+    "mon": "Monday",
+    "tue": "Tuesday",
+    "tues": "Tuesday",
+    "wed": "Wednesday",
+    "thu": "Thursday",
+    "thur": "Thursday",
+    "thurs": "Thursday",
+    "fri": "Friday",
+    "sat": "Saturday",
+    "sun": "Sunday",
+}
+_TIME_RANGE_RE = re.compile(
+    r"\b(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)\s*(?:-|–|—|to)\s*(\d{1,2}[:.]\d{2}\s*(?:am|pm)?)\b",
+    re.I,
+)
+_SINGLE_TIME_RE = re.compile(r"\b(\d{1,2}[:.]\d{2}\s*(?:am|pm))\b", re.I)
+_COURSE_CODE_RE = re.compile(r"\b([A-Za-z]{2,6}[-\s]?\d{3,4}(?:\s*/\s*[A-Za-z]{2,6}[-\s]?\d{3,4})*)\b")
+_YEAR_PAT_RE = re.compile(r"\b(?:year|yr)\s*([1-8])\b", re.I)
+_PROG_CELL_RE = re.compile(
+    r"\b(?:BCS|BIT|BBA|BSCS|BSIT|BSSE|LLB|BPA|BCOM|HEC)(?:\s*(?:&|and|/|,)\s*(?:BCS|BIT|BBA|BSCS|BSIT|BSSE|LLB|BPA|BCOM|HEC))*\b",
+    re.I,
+)
+_LECTURER_TITLE_RE = re.compile(r"\b(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?|Prof\.?|Eng\.?|Rev\.?)\s+[A-Z]", re.M)
+_VENUE_CELL_RE = re.compile(
+    r"\b(?:lab|room|rm|hall|block|lt|lecture\s*theatre|auditorium|[A-Z]-\d{2,4})\b",
+    re.I,
+)
+_MD_DIVIDER_RE = re.compile(r"^[\s|:\-–—]+$")
+_DATE_CELL_RE = re.compile(
+    r"\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b",
+    re.I,
+)
+_SCHEDULE_FILLER_TERMS = frozenset(
+    {
+        "timetable", "time", "table", "schedule", "lecture", "lectures", "exam", "exams", "examination",
+        "venue", "venues", "room", "hall", "lab", "lecturer", "lecturers", "teach", "teaches", "taught",
+        "study", "class", "classes", "course", "unit", "units", "subject", "subjects", "day", "days",
+        "when", "where", "who", "year", "yr", "semester", "first", "second", "today", "tomorrow",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun",
+        "mr", "mrs", "ms", "dr", "prof", "eng", "rev",
+    }
+)
+_SCHEDULE_COL_ALIASES = {
+    "day": "day",
+    "weekday": "day",
+    "date": "date",
+    "exam date": "date",
+    "time": "time",
+    "hours": "time",
+    "slot": "time",
+    "period": "time",
+    "duration": "time",
+    "year": "year",
+    "study year": "year",
+    "level": "year",
+    "programme": "programme",
+    "program": "programme",
+    "class": "programme",
+    "cohort": "programme",
+    "group": "programme",
+    "course code": "course_code",
+    "unit code": "course_code",
+    "code": "course_code",
+    "paper code": "course_code",
+    "course": "subject",
+    "course title": "subject",
+    "course unit": "subject",
+    "subject": "subject",
+    "module": "subject",
+    "title": "subject",
+    "paper": "subject",
+    "unit": "subject",
+    "venue": "venue",
+    "room": "venue",
+    "hall": "venue",
+    "lab": "venue",
+    "location": "venue",
+    "lecturer": "lecturer",
+    "instructor": "lecturer",
+    "teacher": "lecturer",
+    "facilitator": "lecturer",
+    "staff": "lecturer",
+    "taught by": "lecturer",
+}
 
-def synthesize_focused_pdf_reply(query_text: str, doc_chunks: list[dict]) -> str:
-    """Synthesize a clean, focused, bulleted reply from relevant PDF chunks without raw page dumps."""
+
+def is_schedule_query(text: str) -> bool:
+    """Return True when the user is asking about a timetable, lecture, exam, venue, lecturer, or course schedule."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    if _STRONG_SCHEDULE_RE.search(raw):
+        return True
+    if re.search(r"\bwhen\s+is\b", raw, re.I) and not re.search(r"\bused\b", raw, re.I):
+        return True
+    if re.search(r"\bwhen\s+does\b", raw, re.I) and (
+        re.search(r"\b(?:teach|class|lecture|exam|semester)\b", raw, re.I)
+        or not is_cs_fundamental_query(raw)
+    ):
+        return True
+    return False
+
+
+def _looks_like_schedule_chunk(ch: dict) -> bool:
+    blob = f"{ch.get('title', '')} {ch.get('category', '')} {ch.get('heading', '')}".lower()
+    if any(k in blob for k in ("timetable", "schedule", "exam", "lecture")):
+        return True
+    txt = (ch.get("text") or "").lower()
+    return "|" in txt and any(d in txt for d in _DAY_NAMES)
+
+
+def _normalize_day_token(val: str) -> str:
+    low = (val or "").strip().lower()
+    for d in _DAY_NAMES:
+        if re.search(rf"\b{d}\b", low):
+            return d.capitalize()
+    for ab, full in _DAY_ABBREVS.items():
+        if re.search(rf"\b{ab}\b", low):
+            return full
+    return (val or "").strip()
+
+
+def _extract_heading_schedule_context(line: str, current_ctx: dict) -> dict:
+    ctx = dict(current_ctx)
+    yr_m = _YEAR_PAT_RE.search(line or "")
+    if yr_m:
+        ctx["year"] = f"Year {yr_m.group(1)}"
+    prog_m = _PROG_CELL_RE.search(line or "")
+    if prog_m and "|" not in (line or ""):
+        ctx["programme"] = prog_m.group(0).strip()
+    for d in _DAY_NAMES:
+        if re.search(rf"\b{d}\b", (line or "").lower()) and "|" not in (line or ""):
+            ctx["day"] = d.capitalize()
+            break
+    return ctx
+
+
+def _assign_cell_value(entry: dict, col_key: str, val: str) -> None:
+    v = (val or "").strip()
+    if not v or v in ("-", "—", "N/A", "n/a"):
+        return
+    if col_key == "day":
+        entry["day"] = _normalize_day_token(v)
+    elif col_key == "year":
+        ym = _YEAR_PAT_RE.search(v)
+        entry["year"] = f"Year {ym.group(1)}" if ym else (f"Year {v}" if v.isdigit() else v)
+    elif col_key == "programme":
+        ym = _YEAR_PAT_RE.search(v)
+        if ym and not entry.get("year"):
+            entry["year"] = f"Year {ym.group(1)}"
+            rem = _YEAR_PAT_RE.sub("", v).strip(" -/,:")
+            entry["programme"] = rem
+        else:
+            entry["programme"] = v
+    elif col_key in entry and not entry[col_key]:
+        entry[col_key] = v
+    elif col_key == "subject" and entry.get("subject") and v not in entry["subject"]:
+        entry["subject"] = f"{entry['subject']} — {v}"
+
+
+def _classify_plain_cells(cells: list[str], entry: dict) -> None:
+    leftovers: list[str] = []
+    for cell in cells:
+        c = cell.strip()
+        if not c or c in ("-", "—"):
+            continue
+        low = c.lower()
+        if not entry["day"] and any(re.search(rf"\b{d}\b", low) for d in (*_DAY_NAMES, *_DAY_ABBREVS)):
+            entry["day"] = _normalize_day_token(c)
+            continue
+        if not entry["date"] and _DATE_CELL_RE.search(c):
+            entry["date"] = c
+            continue
+        if not entry["time"] and (_TIME_RANGE_RE.search(c) or _SINGLE_TIME_RE.search(c)):
+            entry["time"] = c
+            continue
+        if not entry["lecturer"] and _LECTURER_TITLE_RE.search(c):
+            entry["lecturer"] = c
+            continue
+        if not entry["year"] and _YEAR_PAT_RE.search(c) and len(c) <= 28:
+            _assign_cell_value(entry, "programme" if _PROG_CELL_RE.search(c) else "year", c)
+            continue
+        if not entry["programme"] and _PROG_CELL_RE.fullmatch(c):
+            entry["programme"] = c
+            continue
+        if not entry["course_code"] and _COURSE_CODE_RE.fullmatch(c):
+            entry["course_code"] = c
+            continue
+        if not entry["venue"] and _VENUE_CELL_RE.search(c) and not _COURSE_CODE_RE.search(c):
+            entry["venue"] = c
+            continue
+        leftovers.append(c)
+
+    for c in leftovers:
+        if not entry["subject"]:
+            # Extract leading course code if packed together like "CSC 1101 - Introduction to Python"
+            cm = re.match(
+                r"^([A-Za-z]{2,6}[-\s]?\d{3,4}(?:\s*/\s*[A-Za-z]{2,6}[-\s]?\d{3,4})*)\s*[-–:]\s*(.+)$",
+                c,
+            )
+            if cm and not entry["course_code"]:
+                entry["course_code"] = cm.group(1).strip()
+                entry["subject"] = cm.group(2).strip()
+            else:
+                entry["subject"] = c
+        elif not entry["venue"]:
+            entry["venue"] = c
+        elif not entry["lecturer"]:
+            entry["lecturer"] = c
+
+
+def _looks_like_table_header(cells: list[str]) -> list[str] | None:
+    if len(cells) < 2:
+        return None
+    mapped: list[str] = []
+    hits = 0
+    for c in cells:
+        k = re.sub(r"\s+", " ", c.strip().lower().rstrip(":"))
+        alias = _SCHEDULE_COL_ALIASES.get(k, "")
+        mapped.append(alias)
+        if alias:
+            hits += 1
+    if hits >= 2 and hits >= len(cells) // 2:
+        return mapped
+    return None
+
+
+def _parse_pipe_row(line: str, header_cols: list[str] | None = None, ctx: dict | None = None) -> dict | None:
+    raw = (line or "").strip()
+    if "|" not in raw or _MD_DIVIDER_RE.match(raw):
+        return None
+    trimmed = raw.strip("|").strip()
+    cells = [c.strip() for c in trimmed.split("|")]
+    cells = [c for c in cells if c != ""]
+    if len(cells) < 2:
+        return None
+
+    # Check if this row is itself a table header (e.g., "Day | Time | Course | Venue | Lecturer")
+    if _looks_like_table_header(cells) is not None:
+        return None
+
+    entry = {
+        "day": "",
+        "date": "",
+        "time": "",
+        "year": "",
+        "programme": "",
+        "course_code": "",
+        "subject": "",
+        "venue": "",
+        "lecturer": "",
+    }
+
+    kv_pairs = []
+    for cell in cells:
+        if ":" in cell:
+            k_raw, v_raw = cell.split(":", 1)
+            k_norm = re.sub(r"\s+", " ", k_raw.strip().lower())
+            if k_norm in _SCHEDULE_COL_ALIASES:
+                kv_pairs.append((_SCHEDULE_COL_ALIASES[k_norm], v_raw.strip()))
+    if kv_pairs and len(kv_pairs) >= max(2, len(cells) // 2):
+        for col_key, val in kv_pairs:
+            _assign_cell_value(entry, col_key, val)
+    elif header_cols and len(header_cols) == len(cells):
+        for col_key, val in zip(header_cols, cells):
+            if col_key:
+                _assign_cell_value(entry, col_key, val)
+            else:
+                _classify_plain_cells([val], entry)
+    else:
+        _classify_plain_cells(cells, entry)
+
+    if ctx:
+        if not entry["year"] and ctx.get("year"):
+            entry["year"] = ctx["year"]
+        if not entry["day"] and ctx.get("day"):
+            entry["day"] = ctx["day"]
+        if not entry["programme"] and ctx.get("programme"):
+            entry["programme"] = ctx["programme"]
+
+    filled = sum(1 for v in entry.values() if v)
+    if filled < 2 or not (entry["subject"] or entry["course_code"] or entry["lecturer"] or entry["day"] or entry["date"]):
+        return None
+    return entry
+
+
+def _format_time_phrase(raw_time: str) -> str:
+    t = re.sub(r"\s+", " ", (raw_time or "").strip())
+    if not t:
+        return ""
+    m = _TIME_RANGE_RE.search(t)
+    if m:
+        return f"from {m.group(1).strip()} to {m.group(2).strip()}"
+    if t.lower().startswith(("from ", "at ", "between ")):
+        return t[0].lower() + t[1:]
+    return f"at {t}"
+
+
+def _format_cohort_phrase(year: str, programme: str) -> str:
+    y = (year or "").strip()
+    p = (programme or "").strip()
+    if p and "/" in p:
+        p = " and ".join(seg.strip() for seg in p.split("/") if seg.strip())
+    if y and p and y.lower() not in p.lower():
+        return f"{y} {p} students"
+    if p:
+        return f"{p} students" if "student" not in p.lower() else p
+    if y:
+        return f"{y} students"
+    return ""
+
+
+def _format_course_phrase(course_code: str, subject: str) -> str:
+    code = (course_code or "").strip()
+    subj = (subject or "").strip()
+    if subj and code:
+        if normalize_text(code) in normalize_text(subj):
+            return subj
+        return f"{subj} ({code})"
+    return subj or code
+
+
+def _format_when_slot(day: str, date_str: str, raw_time: str) -> str:
+    parts = []
+    if day:
+        parts.append(f"on {day}")
+    elif date_str:
+        parts.append(f"on {date_str}")
+    if date_str and day and date_str.lower() not in day.lower():
+        parts.append(f"({date_str})")
+    tp = _format_time_phrase(raw_time)
+    if tp:
+        parts.append(tp)
+    return " ".join(parts).strip()
+
+
+def _detect_answer_focus(query_text: str) -> str:
+    low = (query_text or "").lower()
+    if any(k in low for k in ("who teaches", "when does", "lecturer", "taught by", "teach")):
+        if not any(d in low for d in _DAY_NAMES):
+            return "lecturer"
+    if _COURSE_CODE_RE.search(query_text or "") or re.search(r"\bwhen\s+is\b", low):
+        if not any(d in low for d in _DAY_NAMES):
+            return "course"
+    return "day"
+
+
+def _join_natural_list(items: list[str]) -> str:
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + f", and {items[-1]}"
+
+
+def _format_schedule_sentence(entry: dict, *, focus: str = "day") -> str:
+    slots = entry.get("slots") or [(entry.get("day", ""), entry.get("date", ""), entry.get("time", ""))]
+    slot_phrases = [s for s in (_format_when_slot(d, dt, tm) for d, dt, tm in slots) if s]
+    when_phrase = _join_natural_list(slot_phrases)
+    cohort = _format_cohort_phrase(entry.get("year", ""), entry.get("programme", ""))
+    course = _format_course_phrase(entry.get("course_code", ""), entry.get("subject", ""))
+    venue = (entry.get("venue") or "").strip()
+    lecturer = (entry.get("lecturer") or "").strip()
+
+    venue_phrase = f"in {venue}" if venue and not venue.lower().startswith(("in ", "at ")) else venue
+    taught_phrase = f", taught by {lecturer}" if lecturer else ""
+
+    if focus == "lecturer" and lecturer:
+        parts = [f"{lecturer} teaches {course or 'this course'}"]
+        if cohort:
+            parts.append(f"for {cohort}")
+        if when_phrase:
+            parts.append(when_phrase)
+        if venue_phrase:
+            parts.append(venue_phrase)
+        return " ".join(parts).rstrip(".") + "."
+
+    if focus == "course" or (not slots[0][0] and slots[0][1]):
+        parts = [course or "This session"]
+        if cohort:
+            parts.append(f"for {cohort}")
+        parts.append("is scheduled" if (slots[0][1] or "exam" in course.lower()) else "is held")
+        if when_phrase:
+            parts.append(when_phrase)
+        if venue_phrase:
+            parts.append(venue_phrase)
+        sentence = " ".join(parts)
+        if taught_phrase:
+            sentence += taught_phrase
+        return sentence.rstrip(".") + "."
+
+    # Default day-first conversational statement
+    lead = when_phrase[0].upper() + when_phrase[1:] if when_phrase else ""
+    if lead and cohort:
+        core = f"{lead}, {cohort} have {course or 'a scheduled session'}"
+    elif lead:
+        core = f"{lead}, {course or 'a scheduled session'} takes place"
+    elif cohort:
+        core = f"{cohort} have {course or 'a scheduled session'}"
+    else:
+        core = course or "Scheduled session"
+
+    if venue_phrase:
+        core = f"{core} {venue_phrase}"
+    if taught_phrase:
+        core = f"{core}{taught_phrase}"
+    return core.rstrip(".") + "."
+
+
+def _group_schedule_entries(entries: list[dict], focus: str) -> list[dict]:
+    if focus not in ("lecturer", "course") or len(entries) <= 1:
+        return entries
+    grouped: list[dict] = []
+    by_key: dict[tuple, dict] = {}
+    for e in entries:
+        key = (
+            e.get("lecturer", "").lower(),
+            e.get("course_code", "").lower(),
+            e.get("subject", "").lower(),
+            e.get("year", "").lower(),
+            e.get("programme", "").lower(),
+            e.get("venue", "").lower(),
+        )
+        slot = (e.get("day", ""), e.get("date", ""), e.get("time", ""))
+        if key in by_key:
+            if slot not in by_key[key]["slots"]:
+                by_key[key]["slots"].append(slot)
+        else:
+            item = dict(e)
+            item["slots"] = [slot]
+            by_key[key] = item
+            grouped.append(item)
+    return grouped
+
+
+def _entry_blob(entry: dict) -> str:
+    return normalize_text(
+        " ".join(
+            [
+                entry.get("day", ""),
+                entry.get("date", ""),
+                entry.get("time", ""),
+                entry.get("year", ""),
+                entry.get("programme", ""),
+                entry.get("course_code", ""),
+                entry.get("subject", ""),
+                entry.get("venue", ""),
+                entry.get("lecturer", ""),
+            ]
+        )
+    )
+
+
+def _filter_schedule_entries(entries: list[dict], query_text: str, *, user=None) -> tuple[list[dict], dict]:
+    """Filter parsed timetable entries strictly by day, code, lecturer, subject, and student year."""
+    low = (query_text or "").lower()
+
+    target_days: set[str] = {d.capitalize() for d in _DAY_NAMES if re.search(rf"\b{d}\b", low)}
+    for ab, full in _DAY_ABBREVS.items():
+        if re.search(rf"\b{ab}\b", low):
+            target_days.add(full)
+
+    code_tokens = [
+        re.sub(r"[\s-]+", "", c.lower())
+        for c in re.findall(r"\b[A-Za-z]{2,6}[-\s]?\d{3,4}\b", query_text or "")
+    ]
+    explicit_year_m = _YEAR_PAT_RE.search(query_text or "")
+    explicit_year = explicit_year_m.group(1) if explicit_year_m else ""
+
+    user_year = ""
+    if user and getattr(user, "is_authenticated", False):
+        prof = getattr(user, "student_profile", None)
+        if prof and getattr(prof, "year_of_study", None):
+            user_year = str(prof.year_of_study)
+
+    sig_words = [
+        w for w in grounding.significant_terms(query_text)
+        if w not in _SCHEDULE_FILLER_TERMS and len(w) >= 3
+    ]
+
+    filtered = list(entries)
+    filter_info = {"target_days": sorted(target_days), "filtered_out_all": False}
+
+    if target_days:
+        day_hits = [e for e in filtered if e.get("day") in target_days or any(d.lower() in e.get("date", "").lower() for d in target_days)]
+        if not day_hits:
+            return [], {**filter_info, "filtered_out_all": True, "reason": "day"}
+        filtered = day_hits
+
+    if code_tokens:
+        code_hits = [
+            e for e in filtered
+            if any(
+                ct in re.sub(r"[\s-]+", "", f"{e.get('course_code', '')} {e.get('subject', '')}".lower())
+                for ct in code_tokens
+            )
+        ]
+        if code_hits:
+            filtered = code_hits
+
+    lecturer_intent = bool(
+        re.search(r"\b(?:when\s+does|lecturer|teach|teaches|taught\s+by)\b", low)
+        or _LECTURER_TITLE_RE.search(query_text or "")
+    )
+    if sig_words:
+        if lecturer_intent:
+            lec_hits = [
+                e for e in filtered
+                if e.get("lecturer") and any(w in normalize_text(e["lecturer"]) for w in sig_words)
+            ]
+            if lec_hits:
+                filtered = lec_hits
+                sig_words = [w for w in sig_words if not any(w in normalize_text(e["lecturer"]) for e in lec_hits)]
+
+        if sig_words:
+            subj_hits = [e for e in filtered if any(w in _entry_blob(e) for w in sig_words)]
+            if subj_hits:
+                filtered = subj_hits
+
+    wanted_year = explicit_year or user_year
+    if wanted_year and filtered:
+        year_hits = [e for e in filtered if re.search(rf"\b{re.escape(wanted_year)}\b", e.get("year", ""))]
+        if year_hits:
+            filtered = year_hits
+        elif explicit_year:
+            return [], {**filter_info, "filtered_out_all": True, "reason": "year", "wanted_year": explicit_year}
+
+    return filtered, filter_info
+
+
+def _extract_schedule_entries_from_chunks(doc_chunks: list[dict]) -> list[dict]:
+    entries: list[dict] = []
+    seen_rows: set[str] = set()
+    for ch in doc_chunks:
+        ctx = _extract_heading_schedule_context(f"{ch.get('title', '')} {ch.get('heading', '')}", {})
+        header_cols: list[str] | None = None
+        for raw_ln in (ch.get("text") or "").splitlines():
+            ln = raw_ln.strip()
+            if not ln or _PDF_MARKER_RE.match(ln):
+                continue
+            if "|" not in ln:
+                ctx = _extract_heading_schedule_context(ln, ctx)
+                header_cols = None
+                continue
+            if _MD_DIVIDER_RE.match(ln):
+                continue
+            cells = [c.strip() for c in ln.strip("|").split("|") if c.strip()]
+            maybe_header = _looks_like_table_header(cells)
+            if maybe_header is not None:
+                header_cols = maybe_header
+                continue
+            parsed = _parse_pipe_row(ln, header_cols=header_cols, ctx=ctx)
+            if parsed:
+                key = _entry_blob(parsed)
+                if key and key not in seen_rows:
+                    seen_rows.add(key)
+                    entries.append(parsed)
+    return entries
+
+
+def convert_schedule_tables_to_prose(answer_text: str, query_text: str = "", *, user=None) -> str:
+    """Guardrail: replace any Markdown tables or raw pipe-delimited schedule rows with natural prose sentences."""
+    if not answer_text or "|" not in answer_text:
+        return answer_text
+
+    lines = answer_text.splitlines()
+    out_lines: list[str] = []
+    i = 0
+    focus = _detect_answer_focus(query_text)
+
+    while i < len(lines):
+        if "|" not in lines[i]:
+            out_lines.append(lines[i])
+            i += 1
+            continue
+
+        # Collect contiguous pipe block
+        block: list[str] = []
+        while i < len(lines) and "|" in lines[i]:
+            block.append(lines[i])
+            i += 1
+
+        parsed_rows: list[dict] = []
+        header_cols: list[str] | None = None
+        fallback_prose: list[str] = []
+        for bl in block:
+            stripped = bl.strip()
+            if _MD_DIVIDER_RE.match(stripped):
+                continue
+            cells = [c.strip() for c in stripped.strip("|").split("|") if c.strip()]
+            maybe_hdr = _looks_like_table_header(cells)
+            if maybe_hdr is not None:
+                header_cols = maybe_hdr
+                continue
+            parsed = _parse_pipe_row(stripped, header_cols=header_cols)
+            if parsed:
+                parsed_rows.append(parsed)
+            elif len(cells) >= 2:
+                # Strip raw pipes even if not recognized as a full schedule row
+                cleaned_cells = [re.sub(r"^[A-Za-z ]+:\s*", "", c).strip() for c in cells]
+                fallback_prose.append(f"- {', '.join(c for c in cleaned_cells if c)}")
+
+        if parsed_rows:
+            if query_text and len(parsed_rows) > 1:
+                narrowed, _ = _filter_schedule_entries(parsed_rows, query_text, user=user)
+                if narrowed:
+                    parsed_rows = narrowed
+            grouped = _group_schedule_entries(parsed_rows, focus)
+            if len(grouped) == 1:
+                out_lines.append(_format_schedule_sentence(grouped[0], focus=focus))
+            else:
+                for row in grouped:
+                    out_lines.append(f"- {_format_schedule_sentence(row, focus=focus)}")
+        else:
+            out_lines.extend(fallback_prose)
+
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
+
+
+def synthesize_focused_pdf_reply(query_text: str, doc_chunks: list[dict], *, user=None) -> str:
+    """Synthesize a clean, focused reply from relevant PDF chunks without raw page dumps or pipe tables."""
     top_doc = doc_chunks[0]
     top_doc_id = top_doc.get("document_id")
     same_doc_chunks = [c for c in doc_chunks if c.get("document_id") == top_doc_id] or [top_doc]
+
+    schedule_mode = is_schedule_query(query_text) or any(_looks_like_schedule_chunk(c) for c in same_doc_chunks)
+    if schedule_mode:
+        all_entries = _extract_schedule_entries_from_chunks(same_doc_chunks)
+        if all_entries:
+            matched, info = _filter_schedule_entries(all_entries, query_text, user=user)
+            if not matched and info.get("filtered_out_all"):
+                if info.get("reason") == "day" and info.get("target_days"):
+                    days_str = _join_natural_list(info["target_days"])
+                    return (
+                        f"I did not find any sessions scheduled for {days_str} in {top_doc['title']}.\n\n"
+                        f"Source: {top_doc['title']}"
+                    )
+                if info.get("reason") == "year" and info.get("wanted_year"):
+                    return (
+                        f"I did not find Year {info['wanted_year']} timetable entries matching your query in {top_doc['title']}.\n\n"
+                        f"Source: {top_doc['title']}"
+                    )
+            chosen_entries = matched or all_entries[:4]
+            focus = _detect_answer_focus(query_text)
+            grouped = _group_schedule_entries(chosen_entries, focus)
+            sentences = [_format_schedule_sentence(entry, focus=focus) for entry in grouped[:8]]
+            if len(sentences) == 1:
+                body = sentences[0]
+            else:
+                body = "\n".join(f"- {s}" for s in sentences)
+            return f"{body}\n\nSource: {top_doc['title']}"
 
     sig_terms = grounding.significant_terms(query_text)
     expanded = set(sig_terms)
@@ -589,7 +1250,26 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
 
     top_doc = doc_chunks[0]
     top_score = float(top_doc.get("score") or 0.75)
+    schedule_query = is_schedule_query(text) or any(_looks_like_schedule_chunk(c) for c in doc_chunks[:3])
     meta = {"rag_doc": True, "retrieved": len(doc_chunks)}
+    user_obj = getattr(session, "user", None)
+
+    if schedule_query:
+        context_sources, refs = _build_chunk_refs(doc_chunks[:5])
+        if faq_chosen:
+            for idx, (_, kind, record) in enumerate(faq_chosen[:1], start=len(context_sources) + 1):
+                clean, _ = injection.sanitize_source_text(text_of(record)[:2500])
+                ref = source_ref(record, kind)
+                refs.append(ref)
+                context_sources.append(
+                    {
+                        "id": f"S{idx}",
+                        "title": _attr(title_of(record)),
+                        "department": _attr(ref["department"]),
+                        "verified": ref["verified_date"] or "",
+                        "text": clean,
+                    }
+                )
 
     provider = get_provider(cfg)
     if not isinstance(provider, FallbackProvider):
@@ -597,10 +1277,12 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
             (cfg.system_prompt or DEFAULT_SYSTEM_PROMPT)
             + "\n\nSYNTHESIS & FOCUS RULES:\n"
             + "- Answer ONLY the specific question or topic asked by the user; strictly ignore unrelated neighboring sections or topics.\n"
-            + "- Synthesize a clean, student-friendly, structured explanation (or clean bulleted schedule/fee breakdown) in your own words.\n"
+            + "- Synthesize a clean, student-friendly, structured explanation (or clear fee breakdown) in your own words.\n"
             + "- NEVER copy-paste raw PDF page dumps, headers, or footers.\n"
             + f"- End with at most ONE compact reference line: Source: {top_doc['title']}"
         )
+        if schedule_query:
+            system_prompt = f"{system_prompt}\n\n{TIMETABLE_PROSE_RULES}"
         cohort_ctx = _student_cohort_context(session)
         if cohort_ctx:
             system_prompt = f"{system_prompt}\n\n{cohort_ctx}"
@@ -630,6 +1312,7 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
                 or (
                     is_cs_fundamental_query(text)
                     and not any(k in text.lower() for k in ("fee", "tuition", "bank", "bursar", "timetable", "exam", "circular"))
+                    and not schedule_query
                 )
             )
             allowed_blob_str = " ".join([*allowed_blobs, text])
@@ -643,6 +1326,8 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
 
             if injection.output_is_safe(resp.text, system_prompt) and grounding_ok:
                 ans = resp.text.strip()
+                if schedule_query or "|" in ans:
+                    ans = convert_schedule_tables_to_prose(ans, text, user=user_obj)
                 if "source:" not in ans.lower():
                     ans = f"{ans}\n\nSource: {top_doc['title']}"
                 return Reply(
@@ -660,7 +1345,7 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
         except ProviderError as exc:
             _log_call(provider, session, ok=False, error_kind=exc.kind, started=started)
 
-    fallback_body = synthesize_focused_pdf_reply(text, doc_chunks)
+    fallback_body = synthesize_focused_pdf_reply(text, doc_chunks, user=user_obj)
     return Reply(
         fallback_body,
         intent=ENQUIRY,
@@ -692,8 +1377,9 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache, *, pre_ch
 
     query = " ".join(t for t, _ in terms)
     user_obj = getattr(session, "user", None)
+    chunk_limit = 6 if is_schedule_query(text) else 4
     doc_chunks = pre_chunks if pre_chunks is not None else search_document_chunks(
-        f"{text} {query}".strip(), user=user_obj, limit=4
+        f"{text} {query}".strip(), user=user_obj, limit=chunk_limit
     )
     hits, used_language = search_public(query, language=lang, limit=4), lang
     if not hits and lang != "en":
@@ -800,6 +1486,8 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache, *, pre_ch
         logger.warning("Answer contained unsupported facts; replaced with verified text")
         return Reply(verified_text + closing, provider="fallback",
                      meta={**meta, "grounding_failed": True, "unsupported": check.unsupported}, **base)
+    if is_schedule_query(text):
+        answer = convert_schedule_tables_to_prose(answer, text, user=user_obj)
     if key:
         cache.set(key, {"text": answer, "provider": provider.name}, cfg.cache_seconds)
     return Reply(answer + closing, provider=provider.name, meta=meta, **base)
@@ -902,7 +1590,7 @@ def _build_reply(session, user_message, text, lang, cfg, use_cache) -> Reply:
         return Reply(canned.ESCALATE[lang], intent=intent, escalation=True, language=lang)
     if _INLINE_QUIZ_RE.search(text or ""):
         return _answer_cs_tutor(session, user_message, text, lang, cfg)
-    if is_cs_fundamental_query(text) and not any(
+    if is_cs_fundamental_query(text) and not is_schedule_query(text) and not any(
         ku in (text or "").lower() for ku in ("kampala university", "tuition", "bursar", "ggaba", "luwero", "jinja", "masaka", "mutundwe")
     ):
         pdf_hits = search_document_chunks(text, user=getattr(session, "user", None), limit=4)

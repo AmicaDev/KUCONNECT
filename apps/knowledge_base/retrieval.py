@@ -34,6 +34,20 @@ _RAG_SYNONYMS = {
     "timetable": ("schedule", "time", "venue", "room", "lecture", "exam"),
     "timetables": ("schedule", "timetable", "venue", "room"),
     "schedule": ("timetable", "venue", "room", "day"),
+    "teach": ("lecturer", "timetable", "schedule", "course"),
+    "teaches": ("lecturer", "timetable", "schedule", "course"),
+    "lecturer": ("teaches", "timetable", "schedule", "course"),
+    "venue": ("room", "lab", "hall", "timetable", "schedule"),
+    "class": ("lecture", "timetable", "venue", "schedule"),
+    "classes": ("lecture", "timetable", "venue", "schedule"),
+    "study": ("timetable", "lecture", "schedule", "course"),
+    "monday": ("timetable", "schedule", "lecture"),
+    "tuesday": ("timetable", "schedule", "lecture"),
+    "wednesday": ("timetable", "schedule", "lecture"),
+    "thursday": ("timetable", "schedule", "lecture"),
+    "friday": ("timetable", "schedule", "lecture"),
+    "saturday": ("timetable", "schedule", "lecture"),
+    "sunday": ("timetable", "schedule", "lecture"),
     "retake": ("supplementary", "resit", "repeat"),
     "exam": ("examination", "timetable", "permit", "marks"),
     "exams": ("examination", "timetable", "permit", "marks"),
@@ -243,6 +257,12 @@ def search_document_chunks(
         qs = qs.filter(document__institution_type=institution_type)
 
     user_campus, is_privileged = _user_campus_and_privilege(user)
+    user_year = None
+    if user and getattr(user, "is_authenticated", False):
+        prof = getattr(user, "student_profile", None)
+        if prof and getattr(prof, "year_of_study", None):
+            user_year = int(prof.year_of_study)
+    explicit_year_match = re.search(r"\b(?:year|yr)\s*([1-8])\b", norm_q)
     mentioned_campus = _detect_mentioned_campus(norm_q)
     explicit_campus = (campus or "").strip()
 
@@ -297,8 +317,16 @@ def search_document_chunks(
         phrase_bonus = 0.14 if (len(base_terms) >= 2 and " ".join(base_terms[:2]) in norm_body) else 0.0
         campus_val = (doc.campus or "ALL").strip()
         campus_bonus = 0.12 if (preferred_campus and campus_val.lower() == preferred_campus) else 0.0
+        year_bonus = 0.0
+        if not explicit_year_match and user_year:
+            yr_pat = rf"\b(?:year|yr)\s*{user_year}\b"
+            if re.search(yr_pat, norm_heading) or re.search(yr_pat, norm_body):
+                year_bonus = 0.08
 
-        total_score = round(min(1.0, base_score + heading_bonus + exact_code_bonus + phrase_bonus + campus_bonus), 4)
+        total_score = round(
+            min(1.0, base_score + heading_bonus + exact_code_bonus + phrase_bonus + campus_bonus + year_bonus),
+            4,
+        )
         if total_score < 0.28:
             continue
         dedup_key = f"{doc.id}:{ch.page_number}:{norm_body[:90]}"

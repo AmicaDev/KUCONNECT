@@ -2383,6 +2383,153 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertFalse(lec_dir_names & hidden_names)
         self.assertIn(self.bob.username, lec_dir_names)
 
+    def test_timetable_rag_natural_prose_and_filtering(self):
+        """Timetable queries by day, subject, code, and lecturer respond in natural prose (never | tables) and filter strictly."""
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.accounts.models import StudentProfile
+        from apps.chatbot.models import AISettings
+        from apps.chatbot.providers import ProviderResponse
+        from apps.knowledge_base.models import UploadedDocument
+
+        kb_admin = User.objects.create_user(
+            username="kb_timetable_admin",
+            email="kbtime@ku.ac.ug",
+            password="Password123!",
+            role=User.Role.KNOWLEDGE_ADMIN,
+            is_staff=True,
+        )
+        StudentProfile.objects.update_or_create(
+            user=self.alice,
+            defaults={
+                "university": "Kampala University",
+                "campus": "Ggaba",
+                "department": "Computer Science",
+                "programme": "BIT",
+                "year_of_study": 1,
+                "onboarding_completed": True,
+            },
+        )
+
+        # Semester I Timetable PDF with pipe-formatted rows across Year 1 & Year 2, multiple days & lecturers
+        sem1_pdf = self._build_minimal_pdf(
+            [
+                [
+                    "KAMPALA UNIVERSITY SEMESTER I LECTURE TIMETABLE",
+                    "Day: Monday | Time: 8:00 AM - 10:00 AM | Year: Year 1 | Programme: BCS / BIT | Course Code: CSC 1101 / BIT 1102 | Course: Introduction to Python Programming | Venue: Lab 1 (ICT Block) | Lecturer: Mr. I. D. Ssenyunja",
+                    "Day: Tuesday | Time: 2:00 PM - 4:00 PM | Year: Year 1 | Programme: BCS / BIT | Course Code: CSC 1101 / BIT 1102 | Course: Introduction to Python Programming | Venue: Lab 1 (ICT Block) | Lecturer: Mr. I. D. Ssenyunja",
+                    "Day: Tuesday | Time: 10:00 AM - 12:00 PM | Year: Year 2 | Programme: BIT | Course Code: BIT 2102 | Course: Data Structures and Algorithms | Venue: Room B-104 | Lecturer: Dr. Grace Okello",
+                    "Day: Wednesday | Time: 8:00 AM - 10:00 AM | Year: Year 1 | Programme: BCS | Course Code: CSC 1103 | Course: Discrete Mathematics | Venue: Hall C-201 | Lecturer: Ms. Sarah Kigozi",
+                ]
+            ]
+        )
+
+        self.client.force_authenticate(user=kb_admin)
+        up = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "Semester I CS Timetable",
+                "campus": "ALL",
+                "category_name": "Timetable",
+                "approval_status": "APPROVED",
+                "file": SimpleUploadedFile("semester1_timetable.pdf", sem1_pdf, content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(up.status_code, 201)
+        doc_data = up.json()["data"]
+        self.assertEqual(doc_data["status"], "READY")
+        self.assertGreater(doc_data["chunks_indexed"], 0)
+        self.assertTrue(UploadedDocument.objects.filter(id=doc_data["id"]).exists())
+
+        self.client.force_authenticate(user=self.alice)
+
+        # 1a. Query by DAY as Year 1 student -> ONLY Tuesday Year 1 session in natural prose, no |, no Monday/Wednesday, no Year 2
+        res_tue_y1 = self.client.post("/api/v1/chat/message/", {"message": "What do we study on Tuesday?"}, format="json")
+        self.assertEqual(res_tue_y1.status_code, 201)
+        ans_tue_y1 = res_tue_y1.json()["data"]["assistant_message"]["content"]
+        self.assertNotIn("|", ans_tue_y1)
+        self.assertIn("Tuesday", ans_tue_y1)
+        self.assertIn("Introduction to Python Programming", ans_tue_y1)
+        self.assertIn("Mr. I. D. Ssenyunja", ans_tue_y1)
+        self.assertNotIn("Discrete Mathematics", ans_tue_y1)
+        self.assertNotIn("Data Structures and Algorithms", ans_tue_y1)
+        self.assertNotIn("Monday", ans_tue_y1)
+        self.assertNotIn("Wednesday", ans_tue_y1)
+
+        # 1b. Query by DAY without year_of_study -> includes BOTH Year 1 & Year 2 Tuesday sessions labeled by year, no Monday/Wednesday, no |
+        StudentProfile.objects.filter(user=self.alice).update(year_of_study=None)
+        self.alice.refresh_from_db()
+        res_tue_all = self.client.post("/api/v1/chat/message/", {"message": "What do we study on Tuesday?"}, format="json")
+        self.assertEqual(res_tue_all.status_code, 201)
+        ans_tue_all = res_tue_all.json()["data"]["assistant_message"]["content"]
+        self.assertNotIn("|", ans_tue_all)
+        self.assertIn("Year 1", ans_tue_all)
+        self.assertIn("Year 2", ans_tue_all)
+        self.assertIn("Introduction to Python Programming", ans_tue_all)
+        self.assertIn("Data Structures and Algorithms", ans_tue_all)
+        self.assertNotIn("Discrete Mathematics", ans_tue_all)
+
+        # Restore Year 1 cohort context
+        StudentProfile.objects.filter(user=self.alice).update(year_of_study=1)
+        self.alice.refresh_from_db()
+
+        # 2. Query by SUBJECT -> routes to RAG timetable (not CS Tutor!) and returns ONLY Data Structures in prose
+        res_subj = self.client.post("/api/v1/chat/message/", {"message": "When is Data Structures?"}, format="json")
+        self.assertEqual(res_subj.status_code, 201)
+        ans_subj = res_subj.json()["data"]["assistant_message"]["content"]
+        self.assertNotIn("|", ans_subj)
+        self.assertIn("Data Structures and Algorithms", ans_subj)
+        self.assertIn("Room B-104", ans_subj)
+        self.assertIn("Dr. Grace Okello", ans_subj)
+        self.assertNotIn("Discrete Mathematics", ans_subj)
+        self.assertNotIn("Introduction to Python Programming", ans_subj)
+
+        # 3. Query by COURSE CODE -> even for Year 1 student asking about Year 2 BIT 2102, returns BIT 2102 + Dr. Grace Okello in prose
+        res_code = self.client.post("/api/v1/chat/message/", {"message": "Who teaches BIT 2102?"}, format="json")
+        self.assertEqual(res_code.status_code, 201)
+        ans_code = res_code.json()["data"]["assistant_message"]["content"]
+        self.assertNotIn("|", ans_code)
+        self.assertIn("Dr. Grace Okello", ans_code)
+        self.assertIn("BIT 2102", ans_code)
+        self.assertNotIn("Mr. I. D. Ssenyunja", ans_code)
+
+        # 4. Query by LECTURER -> returns Mr. Ssenyunja's Monday + Tuesday sessions in prose, excluding other lecturers
+        res_lec = self.client.post("/api/v1/chat/message/", {"message": "When does Mr. Ssenyunja teach?"}, format="json")
+        self.assertEqual(res_lec.status_code, 201)
+        ans_lec = res_lec.json()["data"]["assistant_message"]["content"]
+        self.assertNotIn("|", ans_lec)
+        self.assertIn("Mr. I. D. Ssenyunja teaches", ans_lec)
+        self.assertIn("Monday", ans_lec)
+        self.assertIn("Tuesday", ans_lec)
+        self.assertIn("Lab 1 (ICT Block)", ans_lec)
+        self.assertNotIn("Dr. Grace Okello", ans_lec)
+        self.assertNotIn("Ms. Sarah Kigozi", ans_lec)
+
+        # 5. Post-processing Guardrail when an active LLM returns a Markdown table -> converted to natural prose with zero |
+        cfg = AISettings.load()
+        AISettings.objects.filter(pk=cfg.pk).update(provider="openai", enabled=True)
+        fake_md_table = (
+            "| Day | Time | Course | Venue | Lecturer |\n"
+            "|---|---|---|---|---|\n"
+            "| Monday | 8:00 AM - 10:00 AM | CSC 1101 / BIT 1102 - Introduction to Python Programming | Lab 1 (ICT Block) | Mr. I. D. Ssenyunja |"
+        )
+        fake_resp = ProviderResponse(text=fake_md_table, model="gpt-test", latency_ms=12)
+        with patch("apps.chatbot.providers.OpenAIProvider.generate_response", return_value=fake_resp):
+            res_llm = self.client.post(
+                "/api/v1/chat/message/",
+                {"message": "What is on Monday timetable?"},
+                format="json",
+            )
+        AISettings.objects.filter(pk=cfg.pk).update(provider="fallback", enabled=True)
+        self.assertEqual(res_llm.status_code, 201)
+        ans_llm = res_llm.json()["data"]["assistant_message"]["content"]
+        self.assertNotIn("|", ans_llm)
+        self.assertIn("Monday", ans_llm)
+        self.assertIn("Introduction to Python Programming", ans_llm)
+        self.assertIn("Mr. I. D. Ssenyunja", ans_llm)
+        self.assertIn("Source: Semester I CS Timetable", ans_llm)
+
 
 
 
