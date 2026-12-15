@@ -12,7 +12,7 @@ from django.core.cache import cache
 from rest_framework.exceptions import ValidationError
 
 from apps.conversations.models import ChatMessage, ChatSession
-from apps.knowledge_base.retrieval import search_document_chunks, search_public
+from apps.knowledge_base.retrieval import classify_query_doc_intent, search_document_chunks, search_public
 from apps.knowledge_base.text import normalize_text
 
 from . import canned, grounding, injection
@@ -315,7 +315,7 @@ def _student_cohort_context(session) -> str:
     if not parts:
         return ""
     year_hint = (
-        f" When answering timetable or schedule queries, automatically prioritize Year {prof.year_of_study} entries unless the student asks about another year."
+        f" When answering timetable or schedule queries, include ONLY Year {prof.year_of_study} entries and omit other study years unless the student explicitly asks about another year or course code."
         if prof.year_of_study
         else " When answering timetable or schedule queries without a specified year, clearly state which year each session belongs to."
     )
@@ -348,16 +348,33 @@ def _builtin_ku_institutional_reply(text: str) -> str | None:
 
 
 def get_provider(cfg: AISettings) -> AIProvider:
-    name = cfg.provider or settings.AI_PROVIDER
-    if not cfg.enabled or name in ("", "none", "fallback"):
+    if not cfg.enabled:
         return FallbackProvider()
+    name = (cfg.provider or settings.AI_PROVIDER or "").strip().lower()
+    if name == "fallback":
+        return FallbackProvider()
+    if name in ("", "none"):
+        if (settings.GEMINI_API_KEY or "").strip():
+            name = "gemini"
+        elif (settings.OPENAI_API_KEY or "").strip():
+            name = "openai"
+        else:
+            return FallbackProvider()
     if name == "openai":
-        return OpenAIProvider(settings.OPENAI_API_KEY, cfg.model or settings.OPENAI_MODEL,
-                              settings.OPENAI_BASE_URL, timeout=settings.AI_TIMEOUT_SECONDS,
-                              supports_temperature=settings.OPENAI_SUPPORTS_TEMPERATURE)
+        return OpenAIProvider(
+            settings.OPENAI_API_KEY,
+            cfg.model or settings.OPENAI_MODEL or "gpt-4o-mini",
+            settings.OPENAI_BASE_URL,
+            timeout=settings.AI_TIMEOUT_SECONDS,
+            supports_temperature=settings.OPENAI_SUPPORTS_TEMPERATURE,
+        )
     if name == "gemini":
-        return GeminiProvider(settings.GEMINI_API_KEY, cfg.model or settings.GEMINI_MODEL,
-                              settings.GEMINI_BASE_URL, timeout=settings.AI_TIMEOUT_SECONDS)
+        return GeminiProvider(
+            settings.GEMINI_API_KEY,
+            cfg.model or settings.GEMINI_MODEL or "gemini-2.5-flash",
+            settings.GEMINI_BASE_URL,
+            timeout=settings.AI_TIMEOUT_SECONDS,
+        )
     return FallbackProvider()
 
 
@@ -566,6 +583,7 @@ _SCHEDULE_COL_ALIASES = {
     "duration": "time",
     "year": "year",
     "study year": "year",
+    "academic level": "year",
     "level": "year",
     "programme": "programme",
     "program": "programme",
@@ -590,6 +608,7 @@ _SCHEDULE_COL_ALIASES = {
     "lab": "venue",
     "location": "venue",
     "lecturer": "lecturer",
+    "assigned lecturer": "lecturer",
     "instructor": "lecturer",
     "teacher": "lecturer",
     "facilitator": "lecturer",
@@ -605,6 +624,8 @@ def is_schedule_query(text: str) -> bool:
         return False
     if _STRONG_SCHEDULE_RE.search(raw):
         return True
+    if classify_query_doc_intent(raw) in ("CIRCULAR", "FEES"):
+        return False
     if re.search(r"\bwhen\s+is\b", raw, re.I) and not re.search(r"\bused\b", raw, re.I):
         return True
     if re.search(r"\bwhen\s+does\b", raw, re.I) and (
@@ -616,11 +637,13 @@ def is_schedule_query(text: str) -> bool:
 
 
 def _looks_like_schedule_chunk(ch: dict) -> bool:
+    if ch.get("doc_type") == "TIMETABLE":
+        return True
     blob = f"{ch.get('title', '')} {ch.get('category', '')} {ch.get('heading', '')}".lower()
     if any(k in blob for k in ("timetable", "schedule", "exam", "lecture")):
         return True
     txt = (ch.get("text") or "").lower()
-    return "|" in txt and any(d in txt for d in _DAY_NAMES)
+    return ("schedule entry" in txt) or ("|" in txt and any(d in txt for d in _DAY_NAMES))
 
 
 def _normalize_day_token(val: str) -> str:
@@ -1044,6 +1067,49 @@ def _filter_schedule_entries(entries: list[dict], query_text: str, *, user=None)
     return filtered, filter_info
 
 
+_SCHEDULE_SENTENCE_RE = re.compile(
+    r"^Schedule\s+Entry(?:\s*\(([^)]+)\))?\s*:\s*On\s+(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+"
+    r"from\s+(.+?),\s+(.+?)(?:\s+takes\s+place\s+at\s+Venue:\s*(.+?))?"
+    r"(?:(?:,\s*taught\s+by|\s+is\s+taught\s+by)\s+Lecturer:\s*(.+?))?\.?$",
+    re.I,
+)
+
+
+def _parse_schedule_sentence(line: str, ctx: dict | None = None) -> dict | None:
+    """Parse pre-bound 'Schedule Entry (...): On Day from Time, ...' lines produced by document_parser."""
+    m = _SCHEDULE_SENTENCE_RE.match((line or "").strip())
+    if not m:
+        return None
+    sec_label, day_str, time_str, course_raw, venue_raw, lecturer_raw = m.groups()
+    course_raw = (course_raw or "").strip()
+    course_code = ""
+    subject = course_raw
+    cm = re.match(
+        r"^([A-Za-z]{2,6}[-\s]?\d{3,4}(?:\s*/\s*[A-Za-z]{2,6}[-\s]?\d{3,4})*)\s*[—–\-:]+\s*(.+)$",
+        course_raw,
+    )
+    if cm:
+        course_code = cm.group(1).strip()
+        subject = cm.group(2).strip()
+    elif _COURSE_CODE_RE.search(course_raw):
+        first_code = _COURSE_CODE_RE.search(course_raw)
+        if first_code:
+            course_code = first_code.group(1).strip()
+
+    year_val = (sec_label or "").strip() or (ctx.get("year", "") if ctx else "")
+    return {
+        "day": day_str.capitalize(),
+        "date": "",
+        "time": (time_str or "").strip(),
+        "year": year_val,
+        "programme": (ctx.get("programme", "") if ctx else ""),
+        "course_code": course_code,
+        "subject": subject,
+        "venue": (venue_raw or "").strip(),
+        "lecturer": (lecturer_raw or "").strip(),
+    }
+
+
 def _extract_schedule_entries_from_chunks(doc_chunks: list[dict]) -> list[dict]:
     entries: list[dict] = []
     seen_rows: set[str] = set()
@@ -1053,6 +1119,13 @@ def _extract_schedule_entries_from_chunks(doc_chunks: list[dict]) -> list[dict]:
         for raw_ln in (ch.get("text") or "").splitlines():
             ln = raw_ln.strip()
             if not ln or _PDF_MARKER_RE.match(ln):
+                continue
+            sent_parsed = _parse_schedule_sentence(ln, ctx=ctx)
+            if sent_parsed:
+                key = _entry_blob(sent_parsed)
+                if key and key not in seen_rows:
+                    seen_rows.add(key)
+                    entries.append(sent_parsed)
                 continue
             if "|" not in ln:
                 ctx = _extract_heading_schedule_context(ln, ctx)
@@ -1072,6 +1145,38 @@ def _extract_schedule_entries_from_chunks(doc_chunks: list[dict]) -> list[dict]:
                     seen_rows.add(key)
                     entries.append(parsed)
     return entries
+
+
+_ABBREV_DOT_TOKEN = "\x00DOT\x00"
+_ABBREV_WORD_RE = re.compile(
+    r"\b(Mr|Mrs|Ms|Dr|Prof|Eng|Rev|Hon|Amb|Owek|Al-Haj|Sr|Jr|St|No|Sem|Dept|Fig|Vol|vs|etc|e\.g|i\.e)\.",
+    re.I,
+)
+_INITIAL_DOT_RE = re.compile(r"(?<![A-Za-z])([A-Z])\.(?=\s+[A-Z])")
+
+
+def _split_sentences_safe(text: str) -> list[str]:
+    """Split prose on sentence boundaries without breaking on titles/abbreviations (Ms., Dr., e.g., etc.)."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    safe = _ABBREV_WORD_RE.sub(lambda m: m.group(1) + _ABBREV_DOT_TOKEN, raw)
+    safe = _INITIAL_DOT_RE.sub(lambda m: m.group(1) + _ABBREV_DOT_TOKEN, safe)
+    safe = safe.replace("e.g.", f"e{_ABBREV_DOT_TOKEN}g{_ABBREV_DOT_TOKEN}")
+    safe = safe.replace("i.e.", f"i{_ABBREV_DOT_TOKEN}e{_ABBREV_DOT_TOKEN}")
+    parts = [s.replace(_ABBREV_DOT_TOKEN, ".").strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9(\"'`])", safe)]
+    return [p for p in parts if p]
+
+
+def _ensure_single_source_line(text: str, title: str) -> str:
+    """Remove duplicate Source: lines and ensure one clean Source: <title> footer at the bottom."""
+    clean_title = (title or "Kampala University Document").strip()
+    kept_lines = [
+        ln for ln in (text or "").splitlines()
+        if not re.match(r"^\s*(?:\*\*)?\s*source\s*:", ln, re.I)
+    ]
+    body = "\n".join(kept_lines).strip()
+    return f"{body}\n\nSource: {clean_title}" if body else f"Source: {clean_title}"
 
 
 def convert_schedule_tables_to_prose(answer_text: str, query_text: str = "", *, user=None) -> str:
@@ -1134,12 +1239,22 @@ def convert_schedule_tables_to_prose(answer_text: str, query_text: str = "", *, 
 
 
 def synthesize_focused_pdf_reply(query_text: str, doc_chunks: list[dict], *, user=None) -> str:
-    """Synthesize a clean, focused reply from relevant PDF chunks without raw page dumps or pipe tables."""
+    """Synthesize a clean, focused reply from relevant PDF/DOCX chunks without raw dumps or broken abbreviations."""
     top_doc = doc_chunks[0]
     top_doc_id = top_doc.get("document_id")
     same_doc_chunks = [c for c in doc_chunks if c.get("document_id") == top_doc_id] or [top_doc]
 
-    schedule_mode = is_schedule_query(query_text) or any(_looks_like_schedule_chunk(c) for c in same_doc_chunks)
+    has_non_schedule_intent = bool(
+        re.search(
+            r"\b(tuition|fee|fees|ugx|cost|bursar|payment|hostel|scholarship|requirement|clearance)\b",
+            query_text or "",
+            re.I,
+        )
+    )
+    schedule_mode = (
+        not has_non_schedule_intent
+        and (is_schedule_query(query_text) or any(_looks_like_schedule_chunk(c) for c in same_doc_chunks))
+    )
     if schedule_mode:
         all_entries = _extract_schedule_entries_from_chunks(same_doc_chunks)
         if all_entries:
@@ -1161,44 +1276,51 @@ def synthesize_focused_pdf_reply(query_text: str, doc_chunks: list[dict], *, use
             grouped = _group_schedule_entries(chosen_entries, focus)
             sentences = [_format_schedule_sentence(entry, focus=focus) for entry in grouped[:8]]
             if len(sentences) == 1:
-                body = sentences[0]
+                s0 = sentences[0]
+                if re.match(r"^(?:On|From|In|For|The|This)\s+", s0):
+                    s0 = s0[0].lower() + s0[1:]
+                body = f"According to {top_doc['title']}, {s0}"
             else:
                 body = "\n".join(f"- {s}" for s in sentences)
-            return f"{body}\n\nSource: {top_doc['title']}"
+            return _ensure_single_source_line(body, top_doc["title"])
 
     sig_terms = grounding.significant_terms(query_text)
-    expanded = set(sig_terms)
-    for t in sig_terms:
-        expanded.add(grounding.stem(t))
     code_tokens = [c.lower() for c in re.findall(r"\b[a-zA-Z]{2,6}[-\s]?\d{2,4}(?:-\d+)?\b", query_text)]
 
-    candidate_lines: list[tuple[float, str]] = []
+    candidate_lines: list[tuple[float, set[str], bool, str]] = []
     seen_norm: set[str] = set()
-    for chunk_rank, ch in enumerate(same_doc_chunks[:3]):
+    for chunk_rank, ch in enumerate(same_doc_chunks[:4]):
         heading = (ch.get("heading") or "").strip()
         heading_low = normalize_text(heading)
         for raw_ln in (ch.get("text") or "").splitlines():
             ln = raw_ln.strip()
             if not ln or _PDF_MARKER_RE.match(ln):
                 continue
-            # Split non-table prose paragraphs into individual sentences so unrelated sentences are dropped
-            units = [ln] if "|" in ln else [s.strip() for s in re.split(r"(?<=[.!?])\s+", ln) if s.strip()]
+            # Preserve pipe-delimited rows and sentence abbreviations (Ms., Dr., e.g.) cleanly
+            units = [ln] if "|" in ln else _split_sentences_safe(ln)
             for unit in units:
                 if _PDF_MARKER_RE.match(unit):
                     continue
                 unit_low = normalize_text(unit)
                 if not unit_low or unit_low in seen_norm:
                     continue
-                # Skip unrelated standalone heading lines unless they match the query
                 is_heading_line = bool(heading_low and unit_low == heading_low and "|" not in unit)
-                hits = sum(1 for t in expanded if len(t) >= 2 and (t in unit_low or grounding.stem(t) in unit_low))
+                is_banner = is_heading_line or (
+                    len(unit.split()) <= 10 and "|" not in unit and not re.search(r"[.:!?;\d]", unit)
+                )
+                matched_terms = {
+                    t
+                    for t in sig_terms
+                    if len(t) >= 2 and (t in unit_low or grounding.stem(t) in unit_low)
+                }
+                hits = len(matched_terms)
                 code_hits = sum(2 for code in code_tokens if code in unit.lower())
                 score = hits + code_hits - (chunk_rank * 0.25)
                 if is_heading_line and hits == 0 and code_hits == 0:
                     continue
                 if score > 0:
                     seen_norm.add(unit_low)
-                    candidate_lines.append((score, unit))
+                    candidate_lines.append((score, matched_terms, is_banner, unit))
 
     if not candidate_lines:
         for raw_ln in (top_doc.get("text") or "").splitlines():
@@ -1208,31 +1330,50 @@ def synthesize_focused_pdf_reply(query_text: str, doc_chunks: list[dict], *, use
             ln_low = normalize_text(ln)
             if ln_low and ln_low not in seen_norm:
                 seen_norm.add(ln_low)
-                candidate_lines.append((0.1, ln))
+                candidate_lines.append((0.1, set(), False, ln))
             if len(candidate_lines) >= 4:
                 break
 
-    candidate_lines.sort(key=lambda item: item[0], reverse=True)
-    chosen_lines = [line for _, line in candidate_lines[:6]]
-    bullets = []
+    candidate_lines.sort(key=lambda item: (item[0], not item[2], len(item[1])), reverse=True)
+    best_term_count = max((len(m) for _, m, _, _ in candidate_lines), default=0)
+    covered_terms: set[str] = set()
+    chosen_lines: list[str] = []
+    for _, m_terms, is_banner, line in candidate_lines:
+        if best_term_count >= 2 and len(m_terms) < best_term_count and not (m_terms - covered_terms):
+            continue
+        chosen_lines.append(line)
+        if not is_banner:
+            covered_terms.update(m_terms)
+        if len(chosen_lines) >= 6:
+            break
+    formatted_lines = []
     total_chars = 0
     for line in chosen_lines:
         clean_line = line.lstrip("-*• ").strip()
         if "|" in clean_line:
-            clean_line = "; ".join(seg.strip() for seg in clean_line.split("|") if seg.strip())
-        bullet = f"- {clean_line}"
-        if total_chars + len(bullet) > 780 and bullets:
+            clean_line = ", ".join(seg.strip() for seg in clean_line.split("|") if seg.strip())
+        if len(chosen_lines) == 1:
+            formatted_lines.append(clean_line)
             break
-        bullets.append(bullet)
+        bullet = f"- {clean_line}"
+        if total_chars + len(bullet) > 850 and formatted_lines:
+            break
+        formatted_lines.append(bullet)
         total_chars += len(bullet)
 
-    body = "\n".join(bullets) if bullets else extract_text(top_doc.get("text", ""), limit=500)
-    return f"Here is the relevant information for your enquiry:\n\n{body}\n\nSource: {top_doc['title']}"
+    body = "\n".join(formatted_lines) if formatted_lines else extract_text(top_doc.get("text", ""), limit=500)
+    return _ensure_single_source_line(body, top_doc["title"])
 
 
 def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc_chunks, faq_chosen=None) -> Reply:
-    """Answer directly from top digested Knowledge Base PDF chunks (with optional strong FAQ context)."""
-    context_sources, refs = _build_chunk_refs(doc_chunks[:3])
+    """Answer directly from top digested Knowledge Base PDF/DOCX chunks (with optional strong FAQ context)."""
+    top_doc = doc_chunks[0]
+    top_score = float(top_doc.get("score") or 0.75)
+    schedule_query = is_schedule_query(text) or any(_looks_like_schedule_chunk(c) for c in doc_chunks[:3])
+    meta = {"rag_doc": True, "retrieved": len(doc_chunks)}
+    user_obj = getattr(session, "user", None)
+
+    context_sources, refs = _build_chunk_refs(doc_chunks[:6])
     if faq_chosen:
         for idx, (_, kind, record) in enumerate(faq_chosen[:1], start=len(context_sources) + 1):
             clean, _ = injection.sanitize_source_text(text_of(record)[:2500])
@@ -1248,38 +1389,15 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
                 }
             )
 
-    top_doc = doc_chunks[0]
-    top_score = float(top_doc.get("score") or 0.75)
-    schedule_query = is_schedule_query(text) or any(_looks_like_schedule_chunk(c) for c in doc_chunks[:3])
-    meta = {"rag_doc": True, "retrieved": len(doc_chunks)}
-    user_obj = getattr(session, "user", None)
-
-    if schedule_query:
-        context_sources, refs = _build_chunk_refs(doc_chunks[:5])
-        if faq_chosen:
-            for idx, (_, kind, record) in enumerate(faq_chosen[:1], start=len(context_sources) + 1):
-                clean, _ = injection.sanitize_source_text(text_of(record)[:2500])
-                ref = source_ref(record, kind)
-                refs.append(ref)
-                context_sources.append(
-                    {
-                        "id": f"S{idx}",
-                        "title": _attr(title_of(record)),
-                        "department": _attr(ref["department"]),
-                        "verified": ref["verified_date"] or "",
-                        "text": clean,
-                    }
-                )
-
     provider = get_provider(cfg)
     if not isinstance(provider, FallbackProvider):
         system_prompt = (
             (cfg.system_prompt or DEFAULT_SYSTEM_PROMPT)
             + "\n\nSYNTHESIS & FOCUS RULES:\n"
             + "- Answer ONLY the specific question or topic asked by the user; strictly ignore unrelated neighboring sections or topics.\n"
-            + "- Synthesize a clean, student-friendly, structured explanation (or clear fee breakdown) in your own words.\n"
-            + "- NEVER copy-paste raw PDF page dumps, headers, or footers.\n"
-            + f"- End with at most ONE compact reference line: Source: {top_doc['title']}"
+            + "- Synthesize a warm, confident, student-friendly response in clear natural prose (like a helpful university advisor).\n"
+            + "- NEVER dump raw bullet lists from PDF pages, page headers, footers, or 'Schedule Entry' labels.\n"
+            + f"- End with exactly ONE compact reference line: Source: {top_doc['title']}"
         )
         if schedule_query:
             system_prompt = f"{system_prompt}\n\n{TIMETABLE_PROSE_RULES}"
@@ -1308,10 +1426,11 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
                 for s in context_sources
             ]
             is_educational_doc = (
-                top_doc.get("category") in ("lecture notes", "notes", "tutorial")
+                top_doc.get("doc_type") == "NOTES"
+                or top_doc.get("category") in ("lecture notes", "notes", "tutorial")
                 or (
                     is_cs_fundamental_query(text)
-                    and not any(k in text.lower() for k in ("fee", "tuition", "bank", "bursar", "timetable", "exam", "circular"))
+                    and not any(k in text.lower() for k in ("fee", "tuition", "bank", "bursar", "timetable", "exam", "circular", "graduation"))
                     and not schedule_query
                 )
             )
@@ -1322,14 +1441,16 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
                     and not (grounding._links(resp.text) - grounding._links(allowed_blob_str))
                 )
             else:
-                grounding_ok = grounding.check_answer(resp.text, allowed_blobs, text).ok
+                chk = grounding.check_answer(resp.text, allowed_blobs, text)
+                grounding_ok = chk.ok
+                if not grounding_ok:
+                    logger.warning("RAG doc LLM answer failed grounding check: %s", chk.unsupported)
 
-            if injection.output_is_safe(resp.text, system_prompt) and grounding_ok:
+            if injection.output_is_safe(resp.text, system_prompt, allowed_texts=allowed_blobs) and grounding_ok:
                 ans = resp.text.strip()
                 if schedule_query or "|" in ans:
                     ans = convert_schedule_tables_to_prose(ans, text, user=user_obj)
-                if "source:" not in ans.lower():
-                    ans = f"{ans}\n\nSource: {top_doc['title']}"
+                ans = _ensure_single_source_line(ans, top_doc["title"])
                 return Reply(
                     ans,
                     intent=ENQUIRY,
@@ -1343,6 +1464,7 @@ def _answer_from_doc_chunks(session, user_message, text, lang, cfg, history, doc
                     meta=meta,
                 )
         except ProviderError as exc:
+            logger.warning("RAG doc LLM provider error (%s); falling back to local synthesis", exc.kind)
             _log_call(provider, session, ok=False, error_kind=exc.kind, started=started)
 
     fallback_body = synthesize_focused_pdf_reply(text, doc_chunks, user=user_obj)
@@ -1478,7 +1600,7 @@ def _answer_enquiry(session, user_message, text, lang, cfg, use_cache, *, pre_ch
 
     verified_text = extract_text(context_sources[0]["text"])
     answer = response.text
-    if not injection.output_is_safe(answer, system_prompt):
+    if not injection.output_is_safe(answer, system_prompt, allowed_texts=[s["text"] for s in context_sources]):
         security_log.warning("Model output blocked: looked like a leak")
         return Reply(verified_text + closing, provider="fallback", meta={**meta, "blocked": "unsafe_output"}, **base)
     check = grounding.check_answer(answer, [s["text"] for s in context_sources], text)
@@ -1588,12 +1710,19 @@ def _build_reply(session, user_message, text, lang, cfg, use_cache) -> Reply:
         return Reply(canned.THANKS[lang], intent=intent, language=lang)
     if intent == ESCALATION:
         return Reply(canned.ESCALATE[lang], intent=intent, escalation=True, language=lang)
+    query_doc_intent = classify_query_doc_intent(text)
     if _INLINE_QUIZ_RE.search(text or ""):
         return _answer_cs_tutor(session, user_message, text, lang, cfg)
-    if is_cs_fundamental_query(text) and not is_schedule_query(text) and not any(
-        ku in (text or "").lower() for ku in ("kampala university", "tuition", "bursar", "ggaba", "luwero", "jinja", "masaka", "mutundwe")
+    if (
+        query_doc_intent in ("CODING", "GENERAL")
+        and is_cs_fundamental_query(text)
+        and not is_schedule_query(text)
+        and not any(
+            ku in (text or "").lower()
+            for ku in ("kampala university", "tuition", "bursar", "ggaba", "luwero", "jinja", "masaka", "mutundwe")
+        )
     ):
-        pdf_hits = search_document_chunks(text, user=getattr(session, "user", None), limit=4)
+        pdf_hits = search_document_chunks(text, user=getattr(session, "user", None), limit=6)
         if pdf_hits and pdf_hits[0]["score"] >= max(0.30, cfg.threshold_low):
             return _answer_enquiry(session, user_message, text, lang, cfg, use_cache, pre_chunks=pdf_hits)
         return _answer_cs_tutor(session, user_message, text, lang, cfg)

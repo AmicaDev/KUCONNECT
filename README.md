@@ -1,7 +1,7 @@
-# KU Connect
+# KuEnquiry
 
 Kampala University's AI enquiry assistant and student community platform.
-Built phase by phase from the *KU Connect Consolidated Master Specification*.
+Built phase by phase from the *KuEnquiry Consolidated Master Specification*.
 
 **Status:** Phases 1 (foundation), 2 (design system and shell), 3 (accounts), 4 (knowledge base), 5 (importer and templates) 6 (AI service layer and chat API) 7 (chat frontend and widget) and 8 (feedback, knowledge gaps and support tickets) delivered. See the status sections below.
 
@@ -71,7 +71,7 @@ fields against Render's current Blueprint docs on first deploy.
 
 1. In Vercel: **Add New > Project**, import the repo, set **Root Directory** to `frontend`,
    Framework Preset **Other**, no build command.
-2. Edit `frontend/vercel.json`: replace `ku-connect-api.onrender.com` with your real Render host.
+2. Edit `frontend/vercel.json`: replace `kuenquiry-api.onrender.com` with your real Render host.
 3. Deploy, open the site, and the status line should read "Backend connected".
 
 A strict Content-Security-Policy is added in Phase 2 once the real assets are known.

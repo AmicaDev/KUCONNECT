@@ -36,11 +36,11 @@ function triggerDownload(url, filename) {
 }
 
 function normalizeDownloadName(filename) {
-  const base = (filename || "kuconnect-image").replace(/\.[^/.]+$/, "");
+  const base = (filename || "kuenquiry-image").replace(/\.[^/.]+$/, "");
   return `${base}-ku.png`;
 }
 
-export async function downloadImageWithLogo(imageUrl, filename = "kuconnect-image.png") {
+export async function downloadImageWithLogo(imageUrl, filename = "kuenquiry-image.png") {
   if (!imageUrl) return;
   const outName = normalizeDownloadName(filename);
 
@@ -49,7 +49,7 @@ export async function downloadImageWithLogo(imageUrl, filename = "kuconnect-imag
     const w = photo.naturalWidth || photo.width;
     const h = photo.naturalHeight || photo.height;
     if (!w || !h) {
-      triggerDownload(imageUrl, filename || "kuconnect-image.png");
+      triggerDownload(imageUrl, filename || "kuenquiry-image.png");
       return;
     }
 
@@ -58,7 +58,7 @@ export async function downloadImageWithLogo(imageUrl, filename = "kuconnect-imag
     canvas.height = h;
     const ctx = canvas.getContext("2d");
     if (!ctx) {
-      triggerDownload(imageUrl, filename || "kuconnect-image.png");
+      triggerDownload(imageUrl, filename || "kuenquiry-image.png");
       return;
     }
 
@@ -94,7 +94,7 @@ export async function downloadImageWithLogo(imageUrl, filename = "kuconnect-imag
             triggerDownload(blobUrl, outName);
             setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
           } else {
-            triggerDownload(imageUrl, filename || "kuconnect-image.png");
+            triggerDownload(imageUrl, filename || "kuenquiry-image.png");
           }
           resolve();
         },
@@ -103,6 +103,6 @@ export async function downloadImageWithLogo(imageUrl, filename = "kuconnect-imag
       );
     });
   } catch {
-    triggerDownload(imageUrl, filename || "kuconnect-image.png");
+    triggerDownload(imageUrl, filename || "kuenquiry-image.png");
   }
 }

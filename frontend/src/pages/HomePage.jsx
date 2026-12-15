@@ -71,7 +71,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
           <a href="#top" className="home-brand">
             <img src="/images/ku-official-logo.png" alt="Kampala University (Original)" />
             <div>
-              <div className="home-brand-title">KUCONNECT AI</div>
+              <div className="home-brand-title">KuEnquiry AI</div>
               <div className="home-brand-sub">AI CHAT &amp; MESSENGER</div>
             </div>
           </a>
@@ -135,7 +135,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
           <h1 className="home-hero-title">
             Welcome to the
             <br />
-            KUCONNECT <span className="home-hero-title-accent">AI Hub</span>
+            KuEnquiry <span className="home-hero-title-accent">AI Hub</span>
           </h1>
           <p className="home-hero-subtitle">
             For all students with any enquiry at Any University, featuring quizzes in different
@@ -208,7 +208,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
           </div>
 
           <p className="home-hero-tagline">
-            KUCONNECT AI: For all students with any enquiry at Any University, featuring quizzes in
+            KuEnquiry AI: For all students with any enquiry at Any University, featuring quizzes in
             different campuses, particularly Kampala University, Luwero, Jinja, Ggaba, Masaka, and
             Mutundwe.
           </p>
@@ -321,7 +321,7 @@ export function HomePage({ authenticated, user, onNavigate }) {
       {/* Footer */}
       <footer className="home-footer">
         <p style={{ margin: "0 0 8px", color: "#e2e8f0", fontWeight: 600 }}>
-          KUCONNECT AI: For all students with any enquiry at Any University, featuring quizzes in
+          KuEnquiry AI: For all students with any enquiry at Any University, featuring quizzes in
           different campuses, particularly Kampala University, Luwero, Jinja, Ggaba, Masaka, and
           Mutundwe.
         </p>

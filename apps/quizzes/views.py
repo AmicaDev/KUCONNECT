@@ -112,7 +112,7 @@ class QuizSubmitView(APIView):
             "Excellent work! You mastered all questions in this quiz."
             if failed_count == 0
             else (
-                f"KUCONNECT AI reviewed your {failed_count} missed question"
+                f"KuEnquiry AI reviewed your {failed_count} missed question"
                 f"{'s' if failed_count != 1 else ''}. Check the highlighted correct answers and explanations below."
             )
         )
@@ -988,7 +988,7 @@ class ExplainQuizQuestionView(APIView):
                 resp = provider.generate_response(
                     [{"role": "user", "content": prompt}],
                     {
-                        "system_prompt": "You are KUCONNECT AI Tutor. Give a clear, encouraging, step-by-step breakdown of the quiz question and address the student's follow-up directly.",
+                        "system_prompt": "You are KuEnquiry AI Tutor. Give a clear, encouraging, step-by-step breakdown of the quiz question and address the student's follow-up directly.",
                         "sources": [],
                         "language": "en",
                         "temperature": 0.25,

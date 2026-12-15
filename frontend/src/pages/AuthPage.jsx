@@ -334,7 +334,7 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
               style={{ background: "transparent", border: "none", padding: 0 }}
             >
               <Activity size={24} color="#60a5fa" />
-              <span>KUCONNECT AI</span>
+              <span>KuEnquiry AI</span>
               <span className="auth-left-badge">AI</span>
             </button>
             <div style={{ fontSize: "10px", letterSpacing: "0.08em", color: "#94a3b8", marginTop: "4px" }}>
@@ -392,7 +392,7 @@ export function AuthPage({ initialTab = "login", onAuthSuccess, onNavigate }) {
               <CheckCircle2 size={40} color="#059669" style={{ marginBottom: "10px" }} />
               <h3 style={{ margin: "0 0 8px", fontSize: "18px" }}>Confirming Your Email...</h3>
               <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
-                Activating your KUCONNECT account and opening your dashboard.
+                Activating your KuEnquiry account and opening your dashboard.
               </p>
             </div>
           ) : pendingVerifyEmail ? (

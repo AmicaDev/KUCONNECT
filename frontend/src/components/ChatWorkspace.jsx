@@ -92,7 +92,7 @@ export function ChatWorkspace({
   const [reportedMsgIds, setReportedMsgIds] = useState({});
   const lastTypingPingRef = useRef(0);
   const [lightboxUrl, setLightboxUrl] = useState(null);
-  const [lightboxName, setLightboxName] = useState("kuconnect-image.png");
+  const [lightboxName, setLightboxName] = useState("kuenquiry-image.png");
   const [cameraOpen, setCameraOpen] = useState(false);
   const [replyToMsg, setReplyToMsg] = useState(null);
   const [msgActionId, setMsgActionId] = useState(null);
@@ -539,7 +539,7 @@ export function ChatWorkspace({
               </div>
             </button>
           ) : (
-            <span style={{ fontWeight: 700, fontSize: "14px" }}>KU Connect Student Messenger</span>
+            <span style={{ fontWeight: 700, fontSize: "14px" }}>KuEnquiry Student Messenger</span>
           )}
         </div>
 
@@ -847,10 +847,10 @@ export function ChatWorkspace({
         })()
       ) : !thread ? (
         <div style={{ margin: "auto", textAlign: "center", padding: "32px", maxWidth: "420px" }}>
-          <h3 style={{ margin: "0 0 8px", fontSize: "18px" }}>Welcome to KU Connect Messenger</h3>
+          <h3 style={{ margin: "0 0 8px", fontSize: "18px" }}>Welcome to KuEnquiry Messenger</h3>
           <p style={{ margin: 0, fontSize: "13.5px", color: "var(--text-muted)" }}>
             Select a conversation from the left or start a new chat with a registered student. Use{" "}
-            <code>@kuconnect</code> in any chat for grounded Kampala University guidance.
+            <code>@kuenquiry</code> in any chat for grounded Kampala University guidance.
           </p>
         </div>
       ) : (
@@ -989,7 +989,7 @@ export function ChatWorkspace({
                     <div className={`msg-bubble-col ${isMe ? "me" : ""}`}>
                       {!isMe && (
                         <span style={{ fontSize: "11px", fontWeight: 700, color: m.is_ai_response ? "#0d9488" : "var(--text-muted)", marginBottom: "3px" }}>
-                          {m.is_ai_response ? "@kuconnect AI Co-Pilot" : m.sender_name}
+                          {m.is_ai_response ? "@kuenquiry AI Co-Pilot" : m.sender_name}
                         </span>
                       )}
 
@@ -1073,7 +1073,7 @@ export function ChatWorkspace({
                               {m.message_type === "AI_CARD" && (
                                 <div className="msg-shared-card">
                                   <div style={{ display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: 800, color: isMe ? "#fff" : "#0d9488", marginBottom: "4px" }}>
-                                    <Sparkles size={13} /> KU Connect Verified AI Answer
+                                    <Sparkles size={13} /> KuEnquiry Verified AI Answer
                                   </div>
                                   {m.metadata?.title && <div style={{ fontWeight: 800, fontSize: "13px", marginBottom: "3px" }}>{m.metadata.title}</div>}
                                   {m.metadata?.summary && <div style={{ fontSize: "12.5px", lineHeight: 1.45, whiteSpace: "pre-wrap" }}>{m.metadata.summary}</div>}
@@ -1099,7 +1099,7 @@ export function ChatWorkspace({
                                       type="button"
                                       onClick={() => {
                                         setLightboxUrl(m.attachment_url);
-                                        setLightboxName(m.attachment_name || "kuconnect-image.png");
+                                        setLightboxName(m.attachment_name || "kuenquiry-image.png");
                                       }}
                                       style={{ background: "rgba(0,0,0,0.1)", border: "none", padding: "6px 10px", borderRadius: "8px", fontSize: "12px" }}
                                     >
@@ -1112,13 +1112,13 @@ export function ChatWorkspace({
                                         alt={m.attachment_name || "Uploaded"}
                                         onClick={() => {
                                           setLightboxUrl(m.attachment_url);
-                                          setLightboxName(m.attachment_name || "kuconnect-image.png");
+                                          setLightboxName(m.attachment_name || "kuenquiry-image.png");
                                         }}
                                         style={{ maxHeight: "240px", maxWidth: "100%", borderRadius: "10px", cursor: "pointer", display: "block" }}
                                       />
                                       <button
                                         type="button"
-                                        onClick={() => downloadImageWithLogo(m.attachment_url, m.attachment_name || "kuconnect-image.png")}
+                                        onClick={() => downloadImageWithLogo(m.attachment_url, m.attachment_name || "kuenquiry-image.png")}
                                         style={{
                                           marginTop: "6px",
                                           display: "inline-flex",
@@ -1675,7 +1675,7 @@ export function ChatWorkspace({
                   lastTypingPingRef.current = 0;
                   onTyping(false);
                 }}
-                placeholder="Write a message... (use @kuconnect for AI help)"
+                placeholder="Write a message... (use @kuenquiry for AI help)"
               />
               <button
                 type="button"

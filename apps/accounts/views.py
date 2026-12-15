@@ -390,7 +390,7 @@ class UserManagementViewSet(viewsets.ModelViewSet):
                 recipient=user,
                 category=Notification.Category.SYSTEM,
                 title="Account Suspended Notice",
-                message=f"Your KU Connect account was suspended. Reason: {reason_txt}.{resume_txt}",
+                message=f"Your KuEnquiry account was suspended. Reason: {reason_txt}.{resume_txt}",
             )
 
         audit.record(

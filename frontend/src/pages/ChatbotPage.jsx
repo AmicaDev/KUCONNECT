@@ -144,7 +144,7 @@ export function ChatbotPage({
             >
               <Bot size={28} />
             </div>
-            <h2 style={{ margin: "0 0 8px", fontSize: "20px" }}>KUCONNECT AI Tutor</h2>
+            <h2 style={{ margin: "0 0 8px", fontSize: "20px" }}>KuEnquiry AI Tutor</h2>
             <p style={{ margin: "0 0 18px", fontSize: "13.5px", color: "var(--text-muted)" }}>
               Ask any Kampala University enquiry (tuition, admissions, bank accounts across campuses)
               or solve fundamental problems in Python, JavaScript, Java, VB.NET, and Databases.
@@ -173,7 +173,7 @@ export function ChatbotPage({
                 <div className={`msg-bubble-col ${isUser ? "me" : ""}`}>
                   <div className={`msg-bubble ${isUser ? "me" : "other"}`} style={chatTypography}>
                     <div style={{ whiteSpace: "pre-wrap", ...chatTypography }}>{m.content}</div>
-                    {!isUser && Array.isArray(m.sources) && m.sources.length > 0 && (() => {
+                    {!isUser && Array.isArray(m.sources) && m.sources.length > 0 && !/^\s*(?:\*\*)?Source:/im.test(m.content || "") && (() => {
                       const uniqueSources = [];
                       const seenSrc = new Set();
                       for (const src of m.sources) {
@@ -269,7 +269,7 @@ export function ChatbotPage({
                         <button
                           type="button"
                           onClick={() => {
-                            const title = (m.content || "").split("\n")[0].replace(/[#*`]/g, "").trim().slice(0, 100) || "KU Connect Action Checklist";
+                            const title = (m.content || "").split("\n")[0].replace(/[#*`]/g, "").trim().slice(0, 100) || "KuEnquiry Action Checklist";
                             const opened = openPrintableActionChecklist(m.content || "", { title, profile });
                             if (!opened) setError("Please allow pop-ups to open the printable PDF checklist.");
                           }}
@@ -282,7 +282,7 @@ export function ChatbotPage({
                         <button
                           type="button"
                           onClick={() => {
-                            const title = (m.content || "").split("\n")[0].replace(/[#*`]/g, "").trim().slice(0, 100) || "KU Connect AI Answer";
+                            const title = (m.content || "").split("\n")[0].replace(/[#*`]/g, "").trim().slice(0, 100) || "KuEnquiry AI Answer";
                             setSharePayload({
                               message_type: "AI_CARD",
                               body: title,
@@ -396,7 +396,7 @@ export function ChatbotPage({
                   adjustTextareaHeight();
                 }}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask KUCONNECT AI... (Shift+Enter for new line)"
+                placeholder="Ask KuEnquiry AI... (Shift+Enter for new line)"
                 className="ku-chat-textarea"
               />
             </div>

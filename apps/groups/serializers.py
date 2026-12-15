@@ -49,8 +49,8 @@ class GroupListSerializer(serializers.ModelSerializer):
     def get_creator_name(self, obj) -> str:
         req_user = self.context.get("request_user")
         if obj.creator and is_internal_privileged_user(obj.creator) and not is_internal_privileged_user(req_user):
-            return "KU Connect"
-        return obj.creator.display_name if obj.creator else "KU Connect"
+            return "KuEnquiry"
+        return obj.creator.display_name if obj.creator else "KuEnquiry"
 
     def get_member_count(self, obj) -> int:
         req_user = self.context.get("request_user")
@@ -89,8 +89,8 @@ class GroupDetailSerializer(serializers.ModelSerializer):
     def get_creator_name(self, obj) -> str:
         req_user = self.context.get("request_user")
         if obj.creator and is_internal_privileged_user(obj.creator) and not is_internal_privileged_user(req_user):
-            return "KU Connect"
-        return obj.creator.display_name if obj.creator else "KU Connect"
+            return "KuEnquiry"
+        return obj.creator.display_name if obj.creator else "KuEnquiry"
 
     def get_member_count(self, obj) -> int:
         req_user = self.context.get("request_user")

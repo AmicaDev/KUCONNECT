@@ -83,7 +83,7 @@ export function AppSideNav({
           <button
             type="button"
             onClick={() => onNavigate("/")}
-            title="KUCONNECT AI Home"
+            title="KuEnquiry AI Home"
             style={{
               display: "flex",
               alignItems: "center",
@@ -96,7 +96,7 @@ export function AppSideNav({
             }}
           >
             <img src="/images/ku-app-icon-192.png" alt="Kampala University" style={{ width: "34px", height: "34px", borderRadius: "8px", objectFit: "cover" }} />
-            <span>KU CONNECT AI</span>
+            <span>KuEnquiry AI</span>
           </button>
 
           <button

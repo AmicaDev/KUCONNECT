@@ -2,7 +2,7 @@ from django.core import signing
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 
-VERIFY_SALT = "ku-connect.email-verification"
+VERIFY_SALT = "kuenquiry.email-verification"
 VERIFY_MAX_AGE = 3 * 24 * 60 * 60  # three days; resending is always possible
 
 

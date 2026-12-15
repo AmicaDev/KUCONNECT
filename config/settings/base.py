@@ -105,7 +105,7 @@ _db_var = next((k for k in _candidates if env(k, default="").strip()), "DATABASE
 
 DATABASES = {
     "default": env.db(
-        _db_var, default="postgres://postgres:postgres@localhost:5432/kuconnect"
+        _db_var, default="postgres://postgres:postgres@localhost:5432/kuenquiry"
     )
 }
 _db_cfg = DATABASES["default"]
@@ -150,7 +150,7 @@ if REDIS_URL:
         "default": {
             "BACKEND": "django.core.cache.backends.redis.RedisCache",
             "LOCATION": REDIS_URL,
-            "KEY_PREFIX": "kuconnect",
+            "KEY_PREFIX": "kuenquiry",
         }
     }
 else:
@@ -285,7 +285,7 @@ EMAIL_PORT = env.int("EMAIL_PORT", default=587)
 EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
 EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
 EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
-DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="KU Connect <no-reply@example.com>")
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="KuEnquiry <no-reply@example.com>")
 
 # ---------------------------------------------------------------- logging
 LOG_LEVEL = env("LOG_LEVEL", default="INFO")

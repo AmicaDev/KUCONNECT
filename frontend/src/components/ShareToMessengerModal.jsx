@@ -37,7 +37,7 @@ export default function ShareToMessengerModal({ open, onClose, payload, onShared
     setError("");
     try {
       await api.sendMessage(thread.id, {
-        body: payload.body || payload.title || "Shared from KU Connect",
+        body: payload.body || payload.title || "Shared from KuEnquiry",
         message_type: payload.message_type || "AI_CARD",
         metadata: payload.metadata || {},
       });

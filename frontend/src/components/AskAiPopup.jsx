@@ -74,7 +74,7 @@ export function AskAiPopup({ open, prefs, profile, onClose, onOpenFullChatbot })
         ]);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not reach KUCONNECT AI.");
+      setError(err instanceof Error ? err.message : "Could not reach KuEnquiry AI.");
     } finally {
       setSending(false);
     }
@@ -101,7 +101,7 @@ export function AskAiPopup({ open, prefs, profile, onClose, onOpenFullChatbot })
               <Sparkles size={15} />
             </span>
             <div>
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 800 }}>Ask KUCONNECT AI</h3>
+              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 800 }}>Ask KuEnquiry AI</h3>
               <p style={{ margin: 0, fontSize: "11.5px", color: "var(--text-muted)" }}>
                 Kampala University &amp; CS Fundamentals Assistant
               </p>
@@ -230,14 +230,14 @@ export function AskAiPopup({ open, prefs, profile, onClose, onOpenFullChatbot })
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Ask KUCONNECT AI anything..."
+            placeholder="Ask KuEnquiry AI anything..."
             className="ku-chat-textarea"
           />
           <button
             type="submit"
             disabled={sending || !input.trim()}
             className="msg-send-btn"
-            title="Send to KUCONNECT AI"
+            title="Send to KuEnquiry AI"
           >
             <Send size={15} />
           </button>

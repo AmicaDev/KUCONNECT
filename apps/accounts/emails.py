@@ -27,11 +27,11 @@ def send_verification_email(user) -> bool:
     link = _frontend("/verify-email?token=" + quote(tokens.make_verification_token(user), safe=""))
     body = (
         f"Hello {user.display_name},\n\n"
-        "Confirm your email address to finish setting up your KU Connect account:\n\n"
+        "Confirm your email address to finish setting up your KuEnquiry account:\n\n"
         f"{link}\n\n"
         "The link is valid for 3 days. If you did not create an account, ignore this message.\n"
     )
-    return _send("Confirm your KU Connect email", body, user.email)
+    return _send("Confirm your KuEnquiry email", body, user.email)
 
 
 def send_password_reset_email(user) -> bool:
@@ -41,8 +41,8 @@ def send_password_reset_email(user) -> bool:
     )
     body = (
         f"Hello {user.display_name},\n\n"
-        "Use this link to choose a new KU Connect password:\n\n"
+        "Use this link to choose a new KuEnquiry password:\n\n"
         f"{link}\n\n"
         "If you did not ask for this, you can ignore the message; your password has not changed.\n"
     )
-    return _send("Reset your KU Connect password", body, user.email)
+    return _send("Reset your KuEnquiry password", body, user.email)

@@ -336,7 +336,7 @@ export function NewGroupModal({ open, currentUser, onClose, onCreateGroup }) {
         </div>
 
         <p style={{ margin: "0 0 10px", fontSize: "11.5px", color: "var(--text-muted)" }}>
-          Marked members receive a group request to accept. Type <code>@kuconnectai</code> inside the group to ask AI.
+          Marked members receive a group request to accept. Type <code>@kuenquiryai</code> inside the group to ask AI.
         </p>
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
@@ -565,7 +565,7 @@ export function SectionPanel({ section, currentUser, onJumpToThread, onStartDire
                   </span>
                   <button
                     type="button"
-                    onClick={() => downloadImageWithLogo(m.attachment_url, m.attachment_name || "kuconnect-media.png")}
+                    onClick={() => downloadImageWithLogo(m.attachment_url, m.attachment_name || "kuenquiry-media.png")}
                     className="msg-icon-btn"
                     title="Download with KU logo"
                     style={{ width: "26px", height: "26px", flexShrink: 0 }}

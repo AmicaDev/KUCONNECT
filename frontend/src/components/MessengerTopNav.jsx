@@ -116,10 +116,10 @@ export function MessengerTopNav({
           type="button"
           onClick={onOpenAskAi}
           className="msg-ask-ai-btn"
-          title="Ask KUCONNECT AI"
+          title="Ask KuEnquiry AI"
         >
           <Sparkles size={15} />
-          <span className="msg-ask-ai-label-full">Ask KUCONNECT AI</span>
+          <span className="msg-ask-ai-label-full">Ask KuEnquiry AI</span>
           <span className="msg-ask-ai-label-short">Ask AI</span>
         </button>
 

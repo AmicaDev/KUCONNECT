@@ -200,7 +200,7 @@
   border: 1px solid var(--border-color);
 }
 
-/* Ask KUCONNECT AI Popup */
+/* Ask KuEnquiry AI Popup */
 .msg-ai-popup {
   width: 100%;
   max-width: 560px;
@@ -733,7 +733,7 @@ html.dark .msg-thread-row:hover {
   background: var(--bg-input);
 }
 
-/* @kuconnect AI Teal-Bordered Card */
+/* @kuenquiry AI Teal-Bordered Card */
 .msg-bubble.ai-teal {
   background: var(--bg-surface);
   border: 1.5px solid #0d9488;

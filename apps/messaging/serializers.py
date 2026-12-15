@@ -514,13 +514,13 @@ class FriendPostSerializer(serializers.ModelSerializer):
 
     def get_author_username(self, obj) -> str:
         if self._hide_internal_author(obj):
-            return "kuconnect.system"
-        return obj.author.username if obj.author else "kuconnect.system"
+            return "kuenquiry.system"
+        return obj.author.username if obj.author else "kuenquiry.system"
 
     def get_author_name(self, obj) -> str:
         if self._hide_internal_author(obj):
-            return "KUCONNECT System"
-        return obj.author.display_name if obj.author else "KUCONNECT System"
+            return "KuEnquiry System"
+        return obj.author.display_name if obj.author else "KuEnquiry System"
 
     def get_author_role(self, obj) -> str:
         if self._hide_internal_author(obj):

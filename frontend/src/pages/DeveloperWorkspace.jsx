@@ -147,7 +147,7 @@ export function DeveloperWorkspace({ profile, onNavigate, onLogoutConfirmed }) {
                 rows={3}
                 value={marqueeText}
                 onChange={(e) => setMarqueeText(e.target.value)}
-                placeholder="e.g., KU Connect is currently being upgraded with faster AI tutoring and Messenger features. Report feedback via the menu!"
+                placeholder="e.g., KuEnquiry is currently being upgraded with faster AI tutoring and Messenger features. Report feedback via the menu!"
                 className="msg-field-input"
                 style={{ margin: 0 }}
               />
@@ -396,7 +396,7 @@ export function DeveloperWorkspace({ profile, onNavigate, onLogoutConfirmed }) {
         <div className="ku-modal-backdrop">
           <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
             <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
-            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>Do you wish to log out of KUCONNECT?</p>
+            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>Do you wish to log out of KuEnquiry?</p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               <button type="button" onClick={() => setLogoutConfirm(false)} className="ku-nav-pill ku-settings-nav-clean">Cancel</button>
               <button type="button" onClick={onLogoutConfirmed} className="ku-logout-btn-clean">Yes, Log Out</button>

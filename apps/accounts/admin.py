@@ -21,10 +21,10 @@ class UserAdmin(DjangoUserAdmin):
     ordering = ("-created_at",)
     inlines = [StudentProfileInline]
     fieldsets = DjangoUserAdmin.fieldsets + (
-        ("KU Connect", {"fields": ("role", "email_verified", "created_at", "updated_at")}),
+        ("KuEnquiry", {"fields": ("role", "email_verified", "created_at", "updated_at")}),
     )
     add_fieldsets = DjangoUserAdmin.add_fieldsets + (
-        ("KU Connect", {"fields": ("email", "role")}),
+        ("KuEnquiry", {"fields": ("email", "role")}),
     )
 
     def get_readonly_fields(self, request, obj=None):

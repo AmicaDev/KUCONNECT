@@ -150,7 +150,7 @@ class AdminManageGroupView(APIView):
 
 
 class AdminRecycleBinListView(APIView):
-    """Lists all user-cleared Messenger chats and KUCONNECT AI sessions temporarily stored for Admin review."""
+    """Lists all user-cleared Messenger chats and KuEnquiry AI sessions temporarily stored for Admin review."""
 
     permission_classes = [IsAdminRole]
 
@@ -220,7 +220,7 @@ class AdminRecycleBinListView(APIView):
                     "thread_id": None,
                     "thread_type": "AI_CHAT",
                     "title": s.title or f"AI Session {str(s.public_id)[:8]}",
-                    "reason": s.category or "KUCONNECT AI",
+                    "reason": s.category or "KuEnquiry AI",
                     "cleared_by": actor.display_name if actor else "User",
                     "cleared_by_username": actor.username if actor else "",
                     "deleted_at": s.deleted_at or s.updated_at,

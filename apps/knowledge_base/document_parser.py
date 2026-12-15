@@ -84,21 +84,229 @@ def _clean_cell(val) -> str:
     return re.sub(r"\s+", " ", str(val or "")).strip()
 
 
-def _format_table_rows(table: list) -> str:
-    """Format an extracted PDF/CSV table into header-bound, readable rows so fees/timetables stay intact."""
+def _split_cell_lines(val) -> list[str]:
+    raw = re.sub(r"\r\n|\r", "\n", str(val or ""))
+    return [re.sub(r"\s+", " ", ln).strip() for ln in raw.split("\n") if re.sub(r"\s+", " ", ln).strip()]
+
+
+_GRID_DAY_RE = re.compile(
+    r"^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\b",
+    re.I,
+)
+_GRID_TIME_RE = re.compile(
+    r"\b\d{1,2}[:.]\d{2}\s*(?:am|pm)?\s*(?:-|–|—|to)\s*\d{1,2}[:.]\d{2}\s*(?:am|pm)?\b",
+    re.I,
+)
+_SECTION_CONTEXT_RE = re.compile(
+    r"\b(?:year\s*[1-8]|sem(?:ester)?\s*(?:i{1,3}|[1-3])|diploma|certificate|bcs|bit|bba|evening|weekend|day\s+program)\b",
+    re.I,
+)
+_CELL_LECTURER_RE = re.compile(
+    r"^(?:lecturer|instructor|teacher|facilitator|taught\s+by)\s*[:\-]\s*(.+)$|"
+    r"^(?:(?:mr|mrs|ms|dr|prof|eng|rev)\.?\s+[A-Z].*)$",
+    re.I,
+)
+_CELL_VENUE_RE = re.compile(
+    r"^(?:venue|room|hall|lab|location|block)\s*[:\-]\s*(.+)$|"
+    r"\b(?:lab\s*\d+|room\s*[A-Z0-9-]+|hall\s*[A-Z0-9-]+|ict\s*block|lecture\s*theatre|[A-Z]-\d{2,4}|auditorium)\b",
+    re.I,
+)
+
+
+def _normalize_section_label(raw: str) -> str:
+    txt = re.sub(r"\s+", " ", (raw or "").strip().lstrip("# ").rstrip(":"))
+    txt = re.sub(r"\s*[—–\-]+\s*", " ", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _normalize_grid_day(val: str) -> str:
+    m = _GRID_DAY_RE.match((val or "").strip())
+    if not m:
+        return (val or "").strip()
+    tok = m.group(0).lower()
+    mapping = {
+        "mon": "Monday", "monday": "Monday",
+        "tue": "Tuesday", "tues": "Tuesday", "tuesday": "Tuesday",
+        "wed": "Wednesday", "wednesday": "Wednesday",
+        "thu": "Thursday", "thur": "Thursday", "thurs": "Thursday", "thursday": "Thursday",
+        "fri": "Friday", "friday": "Friday",
+        "sat": "Saturday", "saturday": "Saturday",
+        "sun": "Sunday", "sunday": "Sunday",
+    }
+    return mapping.get(tok, tok.capitalize())
+
+
+def _parse_timetable_cell(raw_cell) -> tuple[str, str, str]:
+    """Extract (course_label, venue, lecturer) from a single multi-line or delimited timetable cell."""
+    lines = _split_cell_lines(raw_cell)
+    if not lines:
+        return "", "", ""
+    # Split inline separators if all packed on a single line (e.g., "BIT 1106 ... | Lab 3 | Ms. G. Nansubuga")
+    expanded_lines: list[str] = []
+    for ln in lines:
+        if "|" in ln or ";" in ln:
+            sep = "|" if "|" in ln else ";"
+            expanded_lines.extend(seg.strip() for seg in ln.split(sep) if seg.strip())
+        else:
+            expanded_lines.append(ln)
+
+    course_parts: list[str] = []
+    venue = ""
+    lecturer = ""
+
+    for ln in expanded_lines:
+        low = ln.lower()
+        if low in ("-", "—", "n/a", "free", "break", "lunch", "lunch break"):
+            if len(expanded_lines) == 1:
+                return "", "", ""
+            continue
+        lec_m = _CELL_LECTURER_RE.match(ln)
+        if lec_m and not lecturer:
+            lecturer = (lec_m.group(1) or ln).strip()
+            continue
+        if not venue and _CELL_VENUE_RE.search(ln):
+            vm = re.match(r"^(?:venue|room|hall|lab|location)\s*[:\-]\s*(.+)$", ln, re.I)
+            venue = vm.group(1).strip() if vm else ln
+            continue
+        course_parts.append(ln)
+
+    course_label = " ".join(course_parts).strip()
+    if not course_label and expanded_lines:
+        course_label = expanded_lines[0]
+    return course_label, venue, lecturer
+
+
+def _format_grid_timetable_sentence(
+    *, section_label: str, day_str: str, time_str: str, course_label: str, venue: str, lecturer: str
+) -> str:
+    sec_part = f" ({section_label})" if section_label else ""
+    parts = [f"Schedule Entry{sec_part}: On {day_str} from {time_str}, {course_label}"]
+    if venue and lecturer:
+        parts.append(f"takes place at Venue: {venue}, taught by Lecturer: {lecturer}.")
+    elif venue:
+        parts.append(f"takes place at Venue: {venue}.")
+    elif lecturer:
+        parts.append(f"is taught by Lecturer: {lecturer}.")
+    else:
+        parts[-1] = parts[-1].rstrip(".") + "."
+    return " ".join(parts)
+
+
+def _format_table_rows(table: list, *, section_context: str = "") -> str:
+    """Format an extracted PDF/DOCX/CSV table into structured sentences (2D grids) or header-bound rows."""
     if not table:
         return ""
-    cleaned_rows = [[_clean_cell(c) for c in row] for row in table if row and any(_clean_cell(c) for c in row)]
-    if not cleaned_rows:
+    raw_rows = [
+        [str(c or "") for c in row]
+        for row in table
+        if row and any(_clean_cell(c) for c in row)
+    ]
+    if not raw_rows:
         return ""
 
+    cleaned_rows = [[_clean_cell(c) for c in row] for row in raw_rows]
     header = cleaned_rows[0]
+
+    # Check if Row 0 has time slots and Col 0 has days (standard 2D timetable grid)
+    time_cols = sum(1 for c in header[1:] if _GRID_TIME_RE.search(c))
+    day_rows = sum(1 for r in cleaned_rows[1:] if r and _GRID_DAY_RE.match(r[0]))
+    # Or transposed: Row 0 has days and Col 0 has time slots
+    day_cols = sum(1 for c in header[1:] if _GRID_DAY_RE.match(c))
+    time_rows = sum(1 for r in cleaned_rows[1:] if r and _GRID_TIME_RE.search(r[0]))
+
+    active_section = _normalize_section_label(section_context) if _SECTION_CONTEXT_RE.search(section_context or "") else ""
+
+    if time_cols >= 2 and day_rows >= 2:
+        sentences: list[str] = []
+        time_headers = header
+        for raw_row, clean_row in zip(raw_rows[1:], cleaned_rows[1:]):
+            non_empty = [c for c in clean_row if c]
+            if not non_empty:
+                continue
+            # Detect inline section banner rows inside merged tables (e.g., "Year 2 — Semester I")
+            unique_non_empty = list(dict.fromkeys(non_empty))
+            if len(unique_non_empty) == 1 and _SECTION_CONTEXT_RE.search(unique_non_empty[0]) and not _GRID_DAY_RE.match(unique_non_empty[0]):
+                active_section = _normalize_section_label(unique_non_empty[0])
+                continue
+            # Detect repeated header rows inside multi-year timetable tables
+            if sum(1 for c in clean_row[1:] if _GRID_TIME_RE.search(c)) >= 2:
+                time_headers = clean_row
+                continue
+
+            day_label = _normalize_grid_day(clean_row[0]) if clean_row and _GRID_DAY_RE.match(clean_row[0]) else ""
+            if not day_label:
+                continue
+            for col_idx in range(1, min(len(raw_row), len(time_headers))):
+                slot_header = time_headers[col_idx] if col_idx < len(time_headers) else ""
+                if not slot_header or not _GRID_TIME_RE.search(slot_header):
+                    continue
+                course_label, venue, lecturer = _parse_timetable_cell(raw_row[col_idx])
+                if not course_label:
+                    continue
+                sentences.append(
+                    _format_grid_timetable_sentence(
+                        section_label=active_section,
+                        day_str=day_label,
+                        time_str=slot_header,
+                        course_label=course_label,
+                        venue=venue,
+                        lecturer=lecturer,
+                    )
+                )
+        if sentences:
+            return "\n".join(sentences)
+
+    if day_cols >= 2 and time_rows >= 2:
+        sentences = []
+        day_headers = [_normalize_grid_day(h) if _GRID_DAY_RE.match(h) else h for h in header]
+        for raw_row, clean_row in zip(raw_rows[1:], cleaned_rows[1:]):
+            non_empty = [c for c in clean_row if c]
+            unique_non_empty = list(dict.fromkeys(non_empty))
+            if len(unique_non_empty) == 1 and _SECTION_CONTEXT_RE.search(unique_non_empty[0]) and not _GRID_TIME_RE.search(unique_non_empty[0]):
+                active_section = _normalize_section_label(unique_non_empty[0])
+                continue
+            slot_label = clean_row[0] if clean_row and _GRID_TIME_RE.search(clean_row[0]) else ""
+            if not slot_label:
+                continue
+            for col_idx in range(1, min(len(raw_row), len(day_headers))):
+                day_label = day_headers[col_idx] if col_idx < len(day_headers) else ""
+                if not day_label or not _GRID_DAY_RE.match(day_label):
+                    continue
+                course_label, venue, lecturer = _parse_timetable_cell(raw_row[col_idx])
+                if not course_label:
+                    continue
+                sentences.append(
+                    _format_grid_timetable_sentence(
+                        section_label=active_section,
+                        day_str=day_label,
+                        time_str=slot_label,
+                        course_label=course_label,
+                        venue=venue,
+                        lecturer=lecturer,
+                    )
+                )
+        if sentences:
+            return "\n".join(sentences)
+
+    # Regular row-based table (e.g., Course Unit Summaries, Fee Structures, Exam Timetables)
     has_header = len(cleaned_rows) > 1 and any(h for h in header) and len(header) >= 2
     lines = []
     if has_header:
+        last_group_val = ""
+        first_hdr_low = (header[0] or "").lower()
+        forward_fill_first = first_hdr_low in (
+            "academic level", "level", "year", "day", "weekday", "programme", "program", "campus", "faculty"
+        )
         for row in cleaned_rows[1:]:
+            row_copy = list(row)
+            if forward_fill_first and len(row_copy) >= 2:
+                if row_copy[0]:
+                    last_group_val = row_copy[0]
+                elif last_group_val and any(c for c in row_copy[1:]):
+                    row_copy[0] = last_group_val
+
             row_parts = []
-            for idx, cell in enumerate(row):
+            for idx, cell in enumerate(row_copy):
                 if not cell:
                     continue
                 col_name = header[idx] if idx < len(header) and header[idx] else f"Col {idx + 1}"
@@ -174,8 +382,26 @@ def _strip_running_headers_footers(pages: list[dict]) -> list[dict]:
     return final_pages
 
 
+def _extract_section_above_table(page, bbox, fallback_section: str = "") -> str:
+    """Read the last heading/section line immediately above a pdfplumber table bbox."""
+    if not bbox or len(bbox) < 2:
+        return fallback_section
+    top_y = max(0.0, float(bbox[1]))
+    if top_y <= 5.0:
+        return fallback_section
+    try:
+        above_text = (page.within_bbox((0, 0, page.width, top_y)).extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
+    except Exception:  # noqa: BLE001
+        return fallback_section
+    for ln in reversed(above_text.splitlines()):
+        clean_ln = ln.strip()
+        if clean_ln and _SECTION_CONTEXT_RE.search(clean_ln) and len(clean_ln) <= 95:
+            return clean_ln
+    return fallback_section
+
+
 def _extract_pdf_pages(raw_bytes: bytes) -> tuple[list[dict], str]:
-    """Extract per-page prose + tables from a PDF byte payload using pdfplumber with pypdf fallback."""
+    """Extract per-page prose + structured tables from a PDF byte payload using pdfplumber with pypdf fallback."""
     pages: list[dict] = []
     bio = io.BytesIO(raw_bytes)
     plumber_exc = None
@@ -184,29 +410,60 @@ def _extract_pdf_pages(raw_bytes: bytes) -> tuple[list[dict], str]:
         import pdfplumber
 
         with pdfplumber.open(bio) as pdf:
+            last_section = ""
             for idx, page in enumerate(pdf.pages, start=1):
                 parts = []
                 try:
-                    tables = page.extract_tables() or []
+                    found_tables = page.find_tables() or []
                 except Exception:  # noqa: BLE001
-                    tables = []
+                    found_tables = []
 
                 table_blocks = []
                 table_cell_tokens: set[str] = set()
-                for tbl in tables:
-                    formatted = _format_table_rows(tbl)
-                    if formatted:
-                        table_blocks.append(formatted)
-                        for row in tbl:
-                            row_cells = [_clean_cell(c) for c in (row or []) if _clean_cell(c)]
-                            if len(row_cells) >= 2:
-                                table_cell_tokens.add(" ".join(row_cells).lower())
+                if found_tables:
+                    for tbl_obj in found_tables:
+                        try:
+                            tbl = tbl_obj.extract() or []
+                        except Exception:  # noqa: BLE001
+                            tbl = []
+                        sec = _extract_section_above_table(page, getattr(tbl_obj, "bbox", None), last_section)
+                        if sec:
+                            last_section = sec
+                        formatted = _format_table_rows(tbl, section_context=sec)
+                        if formatted:
+                            table_blocks.append(formatted)
+                            for row in tbl:
+                                row_cells = [_clean_cell(c) for c in (row or []) if _clean_cell(c)]
+                                if len(row_cells) >= 2:
+                                    table_cell_tokens.add(" ".join(row_cells).lower())
+                                for cell in row_cells:
+                                    for sub_ln in _split_cell_lines(cell):
+                                        if len(sub_ln) >= 4:
+                                            table_cell_tokens.add(sub_ln.lower())
+                else:
+                    try:
+                        tables = page.extract_tables() or []
+                    except Exception:  # noqa: BLE001
+                        tables = []
+                    for tbl in tables:
+                        formatted = _format_table_rows(tbl, section_context=last_section)
+                        if formatted:
+                            table_blocks.append(formatted)
+                            for row in tbl:
+                                row_cells = [_clean_cell(c) for c in (row or []) if _clean_cell(c)]
+                                if len(row_cells) >= 2:
+                                    table_cell_tokens.add(" ".join(row_cells).lower())
 
                 try:
                     prose = (page.extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
                 except Exception:  # noqa: BLE001
                     prose = ""
                 if prose:
+                    # Capture section heading if present on this page for following pages
+                    for ln in prose.splitlines():
+                        cln = ln.strip()
+                        if cln and _SECTION_CONTEXT_RE.search(cln) and len(cln) <= 95:
+                            last_section = cln
                     if table_cell_tokens:
                         filtered_lines = [
                             ln for ln in prose.splitlines()
@@ -256,6 +513,46 @@ def _extract_pdf_pages(raw_bytes: bytes) -> tuple[list[dict], str]:
     return pages, ""
 
 
+def _extract_docx_pages(raw_bytes: bytes) -> tuple[list[dict], str]:
+    """Extract ordered paragraphs and structured tables (2D grids + row tables) from a .docx payload."""
+    try:
+        import docx
+        from docx.oxml.table import CT_Tbl
+        from docx.oxml.text.paragraph import CT_P
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+    except Exception as exc:  # noqa: BLE001
+        return [], f"DOCX parser unavailable: {str(exc)[:200]}"
+
+    try:
+        doc = docx.Document(io.BytesIO(raw_bytes))
+    except Exception as exc:  # noqa: BLE001
+        return [], f"Could not parse DOCX file: {str(exc)[:200]}"
+
+    blocks: list[str] = []
+    active_section = ""
+    for child in doc.element.body.iterchildren():
+        if isinstance(child, CT_P):
+            para = Paragraph(child, doc)
+            txt = (para.text or "").strip()
+            if not txt:
+                continue
+            if _SECTION_CONTEXT_RE.search(txt) and len(txt) <= 100:
+                active_section = txt
+            blocks.append(txt)
+        elif isinstance(child, CT_Tbl):
+            tbl = Table(child, doc)
+            rows = [[cell.text or "" for cell in row.cells] for row in tbl.rows]
+            formatted = _format_table_rows(rows, section_context=active_section)
+            if formatted:
+                blocks.append(formatted)
+
+    combined = _strip_page_noise_lines("\n\n".join(blocks))
+    if len(re.findall(r"[A-Za-z0-9]", combined)) < 5:
+        return [], "Uploaded DOCX document contains no readable content."
+    return [{"page_number": 1, "text": combined}], ""
+
+
 def extract_pages_from_stream(file_stream, filename: str = "", content_type: str = "") -> tuple[list[dict], str]:
     """Extract cleaned page dicts [{page_number, text}] from any uploaded file stream (local or S3)."""
     try:
@@ -273,6 +570,9 @@ def extract_pages_from_stream(file_stream, filename: str = "", content_type: str
     is_pdf = fname_low.endswith(".pdf") or "pdf" in ctype_low or raw_bytes.lstrip()[:5] == b"%PDF-"
     if is_pdf:
         return _extract_pdf_pages(raw_bytes)
+
+    if fname_low.endswith(".docx") or "wordprocessingml" in ctype_low:
+        return _extract_docx_pages(raw_bytes)
 
     if fname_low.endswith(".csv") or "csv" in ctype_low:
         try:

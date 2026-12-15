@@ -135,7 +135,7 @@ class FeedbackReviewView(generics.ListAPIView):
 
 
 class AdminSessionListView(generics.ListAPIView):
-    """Admin read-only view of all KUCONNECT AI conversations."""
+    """Admin read-only view of all KuEnquiry AI conversations."""
 
     permission_classes = [IsAdminRole]
     serializer_class = SessionSerializer

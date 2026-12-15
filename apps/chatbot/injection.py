@@ -41,13 +41,16 @@ def sanitize_source_text(text: str) -> tuple[str, bool]:
     return text.replace("<", "(").replace(">", ")"), changed
 
 
-def _windows(text: str, size: int = 8) -> set:
+def _windows(text: str, size: int = 12) -> set:
     words = re.findall(r"\w+", (text or "").lower())
     return {" ".join(words[i:i + size]) for i in range(max(0, len(words) - size + 1))}
 
 
-def output_is_safe(answer: str, system_prompt: str) -> bool:
+def output_is_safe(answer: str, system_prompt: str, allowed_texts: list[str] | None = None) -> bool:
     """False if the answer looks like it leaks credentials or a stretch of the system prompt."""
     if _SECRETS.search(answer or ""):
         return False
-    return not (_windows(answer) & _windows(system_prompt))
+    overlap = _windows(answer) & _windows(system_prompt)
+    if overlap and allowed_texts:
+        overlap -= _windows(" ".join(allowed_texts))
+    return not overlap

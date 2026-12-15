@@ -154,7 +154,7 @@ export function openPrintableActionChecklist(content, { title = "Kampala Univers
     </div>
     <ul class="checklist">${itemsHtml}</ul>
     <div class="footer">
-      <strong>KU Connect Official Note:</strong> Always verify office room numbers, fee deadlines, and exam circulars at the Kampala University Academic Registrar / Bursar office or <a href="https://www.ku.ac.ug">www.ku.ac.ug</a>.
+      <strong>KuEnquiry Official Note:</strong> Always verify office room numbers, fee deadlines, and exam circulars at the Kampala University Academic Registrar / Bursar office or <a href="https://www.ku.ac.ug">www.ku.ac.ug</a>.
     </div>
   </div>
 </body>

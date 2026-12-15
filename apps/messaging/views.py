@@ -54,7 +54,7 @@ def publish_system_friend_post(author, post_type: str, headline: str, caption: s
     return FriendPost.objects.create(
         author=author,
         post_type=clean_type,
-        headline=(headline or "KUCONNECT Alert").strip()[:160],
+        headline=(headline or "KuEnquiry Alert").strip()[:160],
         caption=(caption or "").strip()[:1000],
         expires_at=timezone.now() + timedelta(hours=10),
         is_active=True,
@@ -62,15 +62,15 @@ def publish_system_friend_post(author, post_type: str, headline: str, caption: s
 
 User = get_user_model()
 
-KUCONNECT_AI_CAPABILITIES = (
-    "Here is what `@kuconnectai` can help your group with:\n"
+KUENQUIRY_AI_CAPABILITIES = (
+    "Here is what `@kuenquiryai` can help your group with:\n"
     "1. **Project & Hackathon Collaboration**: Brainstorming ideas, breaking down tasks, architecture & troubleshooting for Web Programming, mobile/web apps, and Hackathons.\n"
     "2. **Coding & Database Fundamentals**: Simple working code & debugging in Python, JavaScript, HTML/CSS, Java, VB.NET, and SQL.\n"
     "3. **Kampala University Guidance**: Verified facts on tuition fees, admissions, courses, and campuses (Ggaba, Luwero, Jinja, Masaka, Mutundwe).\n\n"
-    "Type `@kuconnectai` followed by your project question or task!"
+    "Type `@kuenquiryai` followed by your project question or task!"
 )
 
-_MENTION_RE = re.compile(r"@(?:kuconnectai|kuconnect|ku-ai|ku-bot|ai)\b", re.I)
+_MENTION_RE = re.compile(r"@(?:kuenquiryai|kuenquiry|ku-ai|ku-bot|ai)\b", re.I)
 
 
 def _match_group_auto_reply(cfg, body: str) -> str | None:
@@ -86,7 +86,7 @@ def _match_group_auto_reply(cfg, body: str) -> str | None:
     return None
 
 
-def _answer_kuconnectai(thread, prompt_raw: str) -> str:
+def _answer_kuenquiryai(thread, prompt_raw: str) -> str:
     from apps.chatbot.models import AISettings
     from apps.chatbot.orchestrator import get_provider, synthesize_focused_pdf_reply
     from apps.chatbot.providers import FallbackProvider, ProviderError
@@ -99,9 +99,9 @@ def _answer_kuconnectai(thread, prompt_raw: str) -> str:
     prompt = _MENTION_RE.sub("", prompt_raw).strip()
     lower = prompt.lower()
     if not prompt or any(p in lower for p in ("what can you do", "help me with", "capabilities")):
-        return KUCONNECT_AI_CAPABILITIES
+        return KUENQUIRY_AI_CAPABILITIES
 
-    doc_chunks = search_document_chunks(prompt, limit=3)
+    doc_chunks = search_document_chunks(prompt, limit=4)
     hits = search_public(prompt, language="en", limit=2)
     if doc_chunks and (not hits or doc_chunks[0]["score"] >= 0.4):
         return synthesize_focused_pdf_reply(prompt, doc_chunks)
@@ -117,10 +117,10 @@ def _answer_kuconnectai(thread, prompt_raw: str) -> str:
     if not isinstance(provider, FallbackProvider):
         group_ctx = f"Group: {thread.title or 'Study Chat'} | Focus/Reason: {thread.reason or 'General Study & Collaboration'}."
         sys_prompt = (
-            "You are @kuconnectai, the AI project & study assistant inside KU Connect Messenger. "
+            "You are @kuenquiryai, the AI project & study assistant inside KuEnquiry Messenger. "
             f"{group_ctx} "
             "Solve the specific project, coding (Python, JS, HTML/CSS, Java, VB.NET, SQL), or study task asked cleanly and concisely with practical steps or simple fundamental code. "
-            "At the end, add one brief line noting what else @kuconnectai can help this group with (project tasks, coding/SQL debugging, or Kampala University info). "
+            "At the end, add one brief line noting what else @kuenquiryai can help this group with (project tasks, coding/SQL debugging, or Kampala University info). "
             "Never invent official university fees, deadlines, or policies."
         )
         try:
@@ -134,7 +134,7 @@ def _answer_kuconnectai(thread, prompt_raw: str) -> str:
 
     return (
         f"I received your task for **{thread.title or 'this chat'}** ({thread.reason or 'Study Group'}).\n\n"
-        + KUCONNECT_AI_CAPABILITIES
+        + KUENQUIRY_AI_CAPABILITIES
     )
 
 
@@ -438,11 +438,11 @@ class SendMessageView(APIView):
         cfg = AISettings.load()
         if getattr(cfg, "group_ai_enabled", True):
             if _MENTION_RE.search(body):
-                reply_text = _answer_kuconnectai(thread, body)
+                reply_text = _answer_kuenquiryai(thread, body)
                 ai_msg = DirectMessage.objects.create(
                     thread=thread,
                     sender=request.user,
-                    body=f"[@kuconnectai]: {reply_text}",
+                    body=f"[@kuenquiryai]: {reply_text}",
                     is_ai_response=True,
                 )
                 ai_reply_data = DirectMessageSerializer(ai_msg, context={"request_user": request.user}).data
@@ -452,7 +452,7 @@ class SendMessageView(APIView):
                     ai_msg = DirectMessage.objects.create(
                         thread=thread,
                         sender=request.user,
-                        body=f"[@kuconnectai Auto-Reply]: {rule_reply}",
+                        body=f"[@kuenquiryai Auto-Reply]: {rule_reply}",
                         is_ai_response=True,
                     )
                     ai_reply_data = DirectMessageSerializer(ai_msg, context={"request_user": request.user}).data

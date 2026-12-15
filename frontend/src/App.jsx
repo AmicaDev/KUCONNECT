@@ -513,7 +513,7 @@ export function App() {
           }}
         />
         <span style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-muted)" }}>
-          Loading KUCONNECT AI...
+          Loading KuEnquiry AI...
         </span>
       </div>
     );
@@ -1028,7 +1028,7 @@ export function App() {
             <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
               <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
               <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
-                Do you wish to log out of KUCONNECT?
+                Do you wish to log out of KuEnquiry?
               </p>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
                 <button type="button" onClick={() => setLogoutModalOpen(false)} className="ku-nav-pill">Cancel</button>
@@ -1282,7 +1282,7 @@ export function App() {
           <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
             <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
             <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
-              Do you wish to log out of KUCONNECT?
+              Do you wish to log out of KuEnquiry?
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               <button type="button" onClick={() => setLogoutModalOpen(false)} className="ku-nav-pill">Cancel</button>

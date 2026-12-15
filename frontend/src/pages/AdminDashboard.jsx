@@ -303,14 +303,14 @@ export function AdminDashboard({ profile, onNavigate, onProfileUpdated, onLogout
       setNotifTarget("all");
       setNotifTitle("Scheduled System Upgrade Notice");
       setNotifMessage(
-        "KUCONNECT AI & Messenger will undergo a system upgrade to improve speed and reliability. Please save ongoing work."
+        "KuEnquiry AI & Messenger will undergo a system upgrade to improve speed and reliability. Please save ongoing work."
       );
     } else {
       setNotifCategory("SYSTEM_BACKUP");
       setNotifTarget("all");
       setNotifTitle("System Backup Window Alert");
       setNotifMessage(
-        "Scheduled KUCONNECT database and chat backup is running. Temporary slowness may occur briefly — no user data will be lost."
+        "Scheduled KuEnquiry database and chat backup is running. Temporary slowness may occur briefly — no user data will be lost."
       );
     }
   };
@@ -323,7 +323,7 @@ export function AdminDashboard({ profile, onNavigate, onProfileUpdated, onLogout
     { id: "quiz_activity", label: "Quiz Activity Monitor", icon: <Sparkles size={16} /> },
     { id: "notifications", label: "Notifications & Alerts", icon: <Bell size={16} /> },
     { id: "groups", label: "Manage Groups", icon: <Users size={16} /> },
-    { id: "ai_readonly", label: "KUCONNECT AI (Read-Only)", icon: <Bot size={16} /> },
+    { id: "ai_readonly", label: "KuEnquiry AI (Read-Only)", icon: <Bot size={16} /> },
     { id: "msg_readonly", label: "Messenger (Read-Only)", icon: <MessageSquare size={16} /> },
     { id: "recycle", label: "Recycle Bin", icon: <Trash2 size={16} /> },
     { id: "site_config", label: "Home Slides & Retention", icon: <ImageIcon size={16} /> },
@@ -342,7 +342,7 @@ export function AdminDashboard({ profile, onNavigate, onProfileUpdated, onLogout
           <div className="admin-brand">
             <Shield size={20} color="#4b6bfb" />
             <div>
-              <div style={{ fontWeight: 800, fontSize: "14px" }}>KUCONNECT Admin</div>
+              <div style={{ fontWeight: 800, fontSize: "14px" }}>KuEnquiry Admin</div>
               <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>Control Center ({profile?.role})</div>
             </div>
           </div>
@@ -1335,7 +1335,7 @@ export function AdminDashboard({ profile, onNavigate, onProfileUpdated, onLogout
             <div className="admin-two-col">
               <div className="ku-card">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-                  <h2 style={{ margin: 0, fontSize: "15px" }}>KUCONNECT AI Chats <span className="admin-ro-badge">Read-Only</span></h2>
+                  <h2 style={{ margin: 0, fontSize: "15px" }}>KuEnquiry AI Chats <span className="admin-ro-badge">Read-Only</span></h2>
                   <input
                     type="text"
                     value={aiQuery}
@@ -1433,7 +1433,7 @@ export function AdminDashboard({ profile, onNavigate, onProfileUpdated, onLogout
                   {msgPreview?.messages?.map((m) => (
                     <div key={m.id} style={{ padding: "10px", borderRadius: "10px", background: m.is_ai_response ? "rgba(16,185,129,0.08)" : "var(--bg-input)", marginBottom: "8px" }}>
                       <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-muted)", marginBottom: "4px" }}>
-                        {m.is_ai_response ? "@kuconnectai" : m.sender_name} (@{m.sender_username}) · {new Date(m.created_at).toLocaleString()}
+                        {m.is_ai_response ? "@kuenquiryai" : m.sender_name} (@{m.sender_username}) · {new Date(m.created_at).toLocaleString()}
                       </div>
                       <div style={{ fontSize: "13px", whiteSpace: "pre-wrap" }}>{m.body || m.attachment_name}</div>
                     </div>
@@ -1448,7 +1448,7 @@ export function AdminDashboard({ profile, onNavigate, onProfileUpdated, onLogout
               <div className="ku-card">
                 <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Admin Recycle Bin ({recycleItems.length})</h2>
                 <p style={{ margin: "0 0 12px", fontSize: "12.5px", color: "var(--text-muted)" }}>
-                  User-cleared Messenger chats and KUCONNECT AI sessions are stored here temporarily until restored or purged.
+                  User-cleared Messenger chats and KuEnquiry AI sessions are stored here temporarily until restored or purged.
                 </p>
                 {recycleItems.length === 0 ? (
                   <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>Recycle Bin is empty.</p>
@@ -2263,7 +2263,7 @@ export function AdminDashboard({ profile, onNavigate, onProfileUpdated, onLogout
           <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
             <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
             <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>
-              Do you wish to log out of KUCONNECT?
+              Do you wish to log out of KuEnquiry?
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               <button type="button" onClick={() => setLogoutOpen(false)} className="ku-nav-pill">Cancel</button>

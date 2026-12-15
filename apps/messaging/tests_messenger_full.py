@@ -25,6 +25,9 @@ class MessengerFullIntegrationTest(TestCase):
             email_verified=True,
         )
         self.client = APIClient()
+        from apps.chatbot.models import AISettings
+
+        AISettings.objects.update_or_create(pk=1, defaults={"provider": "fallback", "enabled": True})
 
     def test_unauthenticated_has_no_threads(self):
         resp = self.client.get("/api/v1/messages/threads/")
@@ -281,7 +284,7 @@ class MessengerFullIntegrationTest(TestCase):
         bob_profile = StudentProfile.objects.get(user=self.bob)
         self.assertEqual(presence.get_presence_status(self.bob, profile=bob_profile), "OFFLINE")
 
-    def test_admin_roles_recycle_bin_onboarding_friends_and_kuconnectai(self):
+    def test_admin_roles_recycle_bin_onboarding_friends_and_kuenquiryai(self):
         from apps.conversations.models import ChatMessage, ChatSession
 
         # 1. Multi-step student signup (Kampala University + Computer Science and Information Technology)
@@ -358,7 +361,7 @@ class MessengerFullIntegrationTest(TestCase):
         fr_list = self.client.get("/api/v1/auth/friends/").json()["data"]
         self.assertTrue(any(f["username"] == "grace.ku" for f in fr_list))
 
-        # 4. Group creation with reason="Hackathon" + @kuconnectai capability response
+        # 4. Group creation with reason="Hackathon" + @kuenquiryai capability response
         grp = self.client.post(
             "/api/v1/messages/threads/create-group/",
             {"title": "KU Hackathon Team", "reason": "Hackathon", "participants": ["grace.ku"]},
@@ -370,7 +373,7 @@ class MessengerFullIntegrationTest(TestCase):
 
         ai_msg = self.client.post(
             f"/api/v1/messages/threads/{gid}/send/",
-            {"body": "@kuconnectai what can you do?"},
+            {"body": "@kuenquiryai what can you do?"},
             format="json",
         )
         self.assertEqual(ai_msg.status_code, 201)
@@ -1286,7 +1289,7 @@ class MessengerFullIntegrationTest(TestCase):
         grp = self.client.post("/api/v1/messages/threads/create-group/", {"title": "BIT 3102 Study Group"}, format="json").json()["data"]
         grp_id = grp["id"]
         MessageThread.objects.get(pk=grp_id).participants.add(self.bob)
-        g_msg = self.client.post(f"/api/v1/messages/threads/{grp_id}/send/", {"body": "@kuconnect explain pointers in C"}, format="json")
+        g_msg = self.client.post(f"/api/v1/messages/threads/{grp_id}/send/", {"body": "@kuenquiry explain pointers in C"}, format="json")
         self.assertEqual(g_msg.status_code, 201)
         self.assertIsNotNone(g_msg.json()["data"]["ai_reply"])
         g_msg_id = g_msg.json()["data"]["message"]["id"]
@@ -1657,7 +1660,7 @@ class MessengerFullIntegrationTest(TestCase):
         mq_fail = self.client.patch("/api/v1/developer/marquee/", {"marquee_text": "word " * 35, "marquee_active": True}, format="json")
         self.assertEqual(mq_fail.status_code, 400)
 
-        mq_ok = self.client.patch("/api/v1/developer/marquee/", {"marquee_text": "KU Connect v2 development update live!", "marquee_active": True}, format="json")
+        mq_ok = self.client.patch("/api/v1/developer/marquee/", {"marquee_text": "KuEnquiry v2 development update live!", "marquee_active": True}, format="json")
         self.assertEqual(mq_ok.status_code, 200)
         sa = self.client.get("/api/v1/site-appearance/").json()["data"]
         self.assertTrue(sa["marquee_active"])
@@ -2365,7 +2368,7 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertIn("Platform Notice", headlines)
         self.assertIn("Bob Study Session", headlines)
         sys_post = next(p for p in fps if p["headline"] == "Platform Notice")
-        self.assertEqual(sys_post["author_username"], "kuconnect.system")
+        self.assertEqual(sys_post["author_username"], "kuenquiry.system")
         self.assertEqual(sys_post["author_email_masked"], "")
         bob_post = next(p for p in fps if p["headline"] == "Bob Study Session")
         self.assertEqual(bob_post["author_email_masked"], "am***a@ku.ac.ug")
@@ -2529,6 +2532,234 @@ class MessengerFullIntegrationTest(TestCase):
         self.assertIn("Introduction to Python Programming", ans_llm)
         self.assertIn("Mr. I. D. Ssenyunja", ans_llm)
         self.assertIn("Source: Semester I CS Timetable", ans_llm)
+
+    def test_kuenquiry_2d_timetable_category_routing_and_synthesis(self):
+        """Verify 2D grid table parsing (PDF/DOCX), category intent routing, Gemini auto-activation, and abbrev-safe fallback."""
+        import io
+        from unittest.mock import patch
+        import docx
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+        from apps.accounts.models import StudentProfile
+        from apps.chatbot.models import AISettings
+        from apps.chatbot.orchestrator import _split_sentences_safe, get_provider
+        from apps.chatbot.providers import GeminiProvider, ProviderResponse
+        from apps.knowledge_base.document_parser import _format_table_rows, digest_uploaded_document
+        from apps.knowledge_base.models import UploadedDocument
+
+        # 1. Verify _split_sentences_safe never cuts off titles/abbreviations
+        abbrev_parts = _split_sentences_safe(
+            "Assigned lecturer is Ms. G. Nansubuga. Venue is Lab 3 (e.g. ICT Block). Exam permits apply."
+        )
+        self.assertEqual(len(abbrev_parts), 3)
+        self.assertIn("Ms. G. Nansubuga.", abbrev_parts[0])
+        self.assertIn("e.g. ICT Block", abbrev_parts[1])
+
+        # 2. Verify 2D Grid Timetable Extraction binds Day + Time + Course + Venue + Lecturer + Section
+        grid = [
+            ["Day", "8:00 AM - 10:00 AM", "10:30 AM - 12:30 PM", "2:00 PM - 4:00 PM"],
+            ["Monday", "CSC 1101 - Intro to Python\nLab 1 (ICT Block)\nMr. I. D. Ssenyunja", "", ""],
+            ["Wednesday", "", "", "BIT 1106 - Web Design (HTML5, CSS3 & JS)\nLab 3 (ICT Block)\nMs. G. Nansubuga"],
+            ["Friday", "BIT 1106 - Web Design (Practical Workshop)\nLab 3 (ICT Block)\nMs. G. Nansubuga", "", ""],
+        ]
+        grid_text = _format_table_rows(grid, section_context="Year 1 — Semester I")
+        self.assertIn(
+            "Schedule Entry (Year 1 Semester I): On Wednesday from 2:00 PM - 4:00 PM, "
+            "BIT 1106 - Web Design (HTML5, CSS3 & JS) takes place at Venue: Lab 3 (ICT Block), taught by Lecturer: Ms. G. Nansubuga.",
+            grid_text,
+        )
+        self.assertIn("On Friday from 8:00 AM - 10:00 AM", grid_text)
+
+        # Verify DOCX 2D timetable ingestion via python-docx
+        d = docx.Document()
+        d.add_heading("Year 1 — Semester I", level=2)
+        tbl = d.add_table(rows=len(grid), cols=len(grid[0]))
+        for r_i, row in enumerate(grid):
+            for c_i, val in enumerate(row):
+                tbl.cell(r_i, c_i).text = val
+        docx_buf = io.BytesIO()
+        d.save(docx_buf)
+
+        kb_admin = User.objects.create_user(
+            username="kb_2d_admin",
+            email="kb2d@ku.ac.ug",
+            password="Password123!",
+            role=User.Role.KNOWLEDGE_ADMIN,
+            is_staff=True,
+        )
+        StudentProfile.objects.update_or_create(
+            user=self.alice,
+            defaults={
+                "university": "Kampala University",
+                "campus": "Ggaba",
+                "department": "Computer Science",
+                "programme": "BIT",
+                "year_of_study": 1,
+                "onboarding_completed": True,
+            },
+        )
+
+        self.client.force_authenticate(user=kb_admin)
+        up_tt = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "2026 Time Table",
+                "campus": "ALL",
+                "category_name": "Timetable",
+                "approval_status": "APPROVED",
+                "file": SimpleUploadedFile(
+                    "ku_timetable_2026.docx",
+                    docx_buf.getvalue(),
+                    content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ),
+            },
+            format="multipart",
+        )
+        self.assertEqual(up_tt.status_code, 201)
+        tt_doc = UploadedDocument.objects.get(id=up_tt.json()["data"]["id"])
+        self.assertEqual(tt_doc.status, UploadedDocument.DocStatus.READY)
+        self.assertIn("Schedule Entry (Year 1 Semester I)", tt_doc.extracted_text)
+
+        # Re-digest sanity check
+        digest_uploaded_document(tt_doc)
+        self.assertEqual(tt_doc.status, UploadedDocument.DocStatus.READY)
+
+        # Upload Graduation Circular PDF
+        circ_pdf = self._build_minimal_pdf(
+            [
+                [
+                    "KAMPALA UNIVERSITY ACADEMIC REGISTRAR CIRCULAR",
+                    "The 23rd Graduation Ceremony will be held on Saturday, 14 November 2026 at Ggaba Main Campus.",
+                    "Graduands must complete financial and academic clearance signed by Ms. Harriet Nabbosa before 30 October 2026.",
+                ]
+            ]
+        )
+        up_circ = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "2026 Graduation Circular",
+                "campus": "ALL",
+                "category_name": "Circular",
+                "approval_status": "APPROVED",
+                "file": SimpleUploadedFile("graduation_circular.pdf", circ_pdf, content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(up_circ.status_code, 201)
+
+        # Upload Python Programming Notes PDF containing a graduation dictionary trap!
+        py_pdf = self._build_minimal_pdf(
+            [
+                [
+                    "Python Programming Lecture Notes",
+                    "1. Dictionaries in Python",
+                    "ku_faq_kb = {'graduation': 'Check graduation dictionary example inside Python code'}",
+                    "2. Functions in Python",
+                    "A Python function is defined with the def keyword, accepts parameters, and returns results using return.",
+                ]
+            ]
+        )
+        up_py = self.client.post(
+            "/api/v1/knowledge/rag-documents/",
+            {
+                "title": "Python Programming Notes",
+                "campus": "ALL",
+                "category_name": "Lecture Notes",
+                "approval_status": "APPROVED",
+                "file": SimpleUploadedFile("python_notes.pdf", py_pdf, content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(up_py.status_code, 201)
+
+        # 3. Verify get_provider auto-activates Gemini when GEMINI_API_KEY exists even if AI_PROVIDER is "none"
+        cfg = AISettings.load()
+        AISettings.objects.filter(pk=cfg.pk).update(provider="", enabled=True, model="")
+        cfg.refresh_from_db()
+        with override_settings(AI_PROVIDER="none", GEMINI_API_KEY="test-gem-key", GEMINI_MODEL=""):
+            prov = get_provider(cfg)
+            self.assertIsInstance(prov, GeminiProvider)
+            self.assertTrue(bool(prov.model))
+
+        # 4. Verify offline / fallback mode gives clean non-cut-off answers across all 3 queries and never hijacks Circular
+        AISettings.objects.filter(pk=cfg.pk).update(provider="fallback", enabled=True)
+        self.client.force_authenticate(user=self.alice)
+
+        q1 = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "When is web design according to the time table and who is the lecturer assigned for?"},
+            format="json",
+        )
+        self.assertEqual(q1.status_code, 201)
+        a1 = q1.json()["data"]["assistant_message"]["content"]
+        self.assertNotIn("Here is the relevant information", a1)
+        self.assertNotIn("|", a1)
+        self.assertIn("BIT 1106", a1)
+        self.assertIn("Wednesday", a1)
+        self.assertIn("Friday", a1)
+        self.assertIn("Ms. G. Nansubuga", a1)
+        self.assertEqual(a1.lower().count("source:"), 1)
+
+        q2 = self.client.post("/api/v1/chat/message/", {"message": "When is graduation"}, format="json")
+        self.assertEqual(q2.status_code, 201)
+        a2 = q2.json()["data"]["assistant_message"]["content"]
+        self.assertIn("14 November 2026", a2)
+        self.assertIn("Ggaba Main Campus", a2)
+        self.assertNotIn("ku_faq_kb", a2)
+        self.assertNotIn("Here is the relevant information", a2)
+        self.assertEqual(a2.lower().count("source:"), 1)
+
+        q2_clr = self.client.post("/api/v1/chat/message/", {"message": "Who signs graduation clearance?"}, format="json")
+        self.assertEqual(q2_clr.status_code, 201)
+        a2_clr = q2_clr.json()["data"]["assistant_message"]["content"]
+        self.assertIn("Ms. Harriet Nabbosa", a2_clr)
+        self.assertEqual(a2_clr.lower().count("source:"), 1)
+
+        q3 = self.client.post(
+            "/api/v1/chat/message/",
+            {"message": "Make me understand functions in Python"},
+            format="json",
+        )
+        self.assertEqual(q3.status_code, 201)
+        a3 = q3.json()["data"]["assistant_message"]["content"]
+        self.assertIn("def", a3.lower())
+        self.assertIn("return", a3.lower())
+        self.assertIn("Python Programming Notes", a3)
+        self.assertEqual(a3.lower().count("source:"), 1)
+
+        # 5. Verify Gemini LLM invocation receives chunks & produces clean single-Source output
+        with override_settings(AI_PROVIDER="gemini", GEMINI_API_KEY="test-gem-key", GEMINI_MODEL="gemini-2.5-flash"):
+            AISettings.objects.filter(pk=cfg.pk).update(provider="", enabled=True)
+            gemini_reply = ProviderResponse(
+                text=(
+                    "Hello! According to the Year 1 Semester I timetable, Web Design (BIT 1106 — HTML5, CSS3 & JS) "
+                    "is held on Wednesday from 2:00 PM to 4:00 PM and Friday (Practical Workshop) from 8:00 AM to 10:00 AM "
+                    "in Lab 3 (ICT Block), taught by Ms. G. Nansubuga.\n\nSource: 2026 Time Table\nSource: 2026 Time Table"
+                ),
+                model="gemini-2.5-flash",
+                latency_ms=42,
+            )
+            with patch("apps.chatbot.providers.GeminiProvider.generate_response", return_value=gemini_reply):
+                q_gem = self.client.post(
+                    "/api/v1/chat/message/",
+                    {"message": "When is web design according to the time table and who is the lecturer assigned for?"},
+                    format="json",
+                )
+        from apps.conversations.models import ChatMessage
+        import os
+
+        AISettings.objects.filter(pk=cfg.pk).update(provider="fallback", enabled=True)
+        self.assertEqual(q_gem.status_code, 201)
+        a_gem = q_gem.json()["data"]["assistant_message"]["content"]
+        gem_msg = ChatMessage.objects.get(public_id=q_gem.json()["data"]["assistant_message"]["public_id"])
+        self.assertEqual(gem_msg.provider, "gemini")
+        self.assertIn("Ms. G. Nansubuga", a_gem)
+        self.assertEqual(a_gem.lower().count("source:"), 1)
+        if os.environ.get("KU_PRINT_TEST_OUTPUTS"):
+            print("\n=== OUTPUT Q1 (FALLBACK) ===\n" + a1)
+            print("\n=== OUTPUT Q1 (GEMINI SYNTHESIS) ===\n" + a_gem)
+            print("\n=== OUTPUT Q2 (GRADUATION) ===\n" + a2)
+            print("\n=== OUTPUT Q3 (PYTHON FUNCTIONS) ===\n" + a3)
 
 
 

@@ -13,7 +13,7 @@ logger = logging.getLogger("ku.notifications")
 def send_email_async(subject, recipient_list, body, html_message=None):
     """Deliver an email asynchronously through the configured backend."""
     try:
-        from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "KU Connect <noreply@ku.ac.ug>")
+        from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "KuEnquiry <noreply@ku.ac.ug>")
         sent = send_mail(
             subject=subject,
             message=body,

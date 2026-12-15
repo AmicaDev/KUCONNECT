@@ -48,11 +48,71 @@ _RAG_SYNONYMS = {
     "friday": ("timetable", "schedule", "lecture"),
     "saturday": ("timetable", "schedule", "lecture"),
     "sunday": ("timetable", "schedule", "lecture"),
+    "graduation": ("circular", "convocation", "clearance", "senate", "ceremony"),
     "retake": ("supplementary", "resit", "repeat"),
     "exam": ("examination", "timetable", "permit", "marks"),
     "exams": ("examination", "timetable", "permit", "marks"),
-    "circular": ("notice", "memo", "announcement", "senate"),
+    "circular": ("notice", "memo", "announcement", "senate", "graduation"),
 }
+
+
+_DOC_TIMETABLE_RE = re.compile(r"\b(?:time\s*table|timetable|lecture\s+schedule|exam\s+schedule|teaching\s+schedule)\b|schedule\s+entry\s*\(", re.I)
+_DOC_FEES_RE = re.compile(r"\b(?:fee|fees|tuition|bursar|bank\s+account|hostel\s+fee|functional\s+fee|retake\s+fee)\b", re.I)
+_DOC_CIRCULAR_RE = re.compile(r"\b(?:circular|senate|memo|notice|graduation|academic\s+calendar|handbook|policy|clearance|exam\s+permit|admission)\b", re.I)
+_DOC_NOTES_META_RE = re.compile(r"\b(?:lecture\s*note|notes|tutorial|handout|programming|python|java|javascript|c\+\+|algorithms|data\s+structures|module)\b", re.I)
+_DOC_NOTES_CODE_RE = re.compile(r"(?:```|\bdef\s+\w+\s*\(|\bimport\s+\w+|\bprint\s*\(|\bpublic\s+static\s+void\b|\bfunction\s+\w+\s*\()", re.I)
+
+_Q_TIMETABLE_RE = re.compile(
+    r"\b(?:time\s*table|timetable|lecture\s+schedule|exam\s+schedule|schedule|lecturer|assigned\s+for|"
+    r"who\s+teaches|when\s+does\b.*\bteach|venue|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"what\s+do\s+we\s+study|what\s+classes|when\s+is\s+(?:web\s+design|data\s+structures|database|python\s+programming))\b",
+    re.I,
+)
+_Q_FEES_RE = re.compile(r"\b(?:fee|fees|tuition|bursar|bank\s+account|how\s+much|hostel|functional\s+fee|retake\s+fee|payment)\b", re.I)
+_Q_CIRCULAR_RE = re.compile(
+    r"\b(?:graduation|convocation|circular|exam\s+permit|registration\s+deadline|dead\s+year|"
+    r"clearance|senate|calendar|admission|requirements|intake|semester\s+start|semester\s+end|policy|hostel)\b",
+    re.I,
+)
+_Q_CODING_RE = re.compile(
+    r"\b(?:in\s+python|in\s+java|in\s+javascript|in\s+c\+\+|in\s+c\b|python|java|javascript|typescript|"
+    r"c\+\+|sql|html|css|php|syntax|code|program|programming|function|functions|loop|loops|array|arrays|"
+    r"dictionary|dictionaries|oop|class|classes|object|objects|pointer|pointers|recursion|debug|error|traceback|"
+    r"atm\s+machine|area\s+of)\b",
+    re.I,
+)
+
+
+def classify_document_type(title: str, category_name: str = "", content_sample: str = "") -> str:
+    """Classify an uploaded document into TIMETABLE, FEES, CIRCULAR, NOTES, or GENERAL."""
+    meta = f"{title} {category_name}".strip()
+    if _DOC_TIMETABLE_RE.search(meta) or "schedule entry (" in (content_sample or "").lower():
+        return "TIMETABLE"
+    if _DOC_FEES_RE.search(meta):
+        return "FEES"
+    if _DOC_CIRCULAR_RE.search(meta):
+        return "CIRCULAR"
+    if _DOC_NOTES_META_RE.search(meta) or _DOC_NOTES_CODE_RE.search(content_sample or ""):
+        return "NOTES"
+    return "GENERAL"
+
+
+def classify_query_doc_intent(query_text: str) -> str:
+    """Detect whether a user query targets TIMETABLE, FEES, CIRCULAR, CODING (notes), or GENERAL."""
+    q = (query_text or "").strip()
+    if not q:
+        return "GENERAL"
+    if _Q_TIMETABLE_RE.search(q):
+        return "TIMETABLE"
+    if _Q_FEES_RE.search(q):
+        return "FEES"
+    if _Q_CIRCULAR_RE.search(q):
+        return "CIRCULAR"
+    if _Q_CODING_RE.search(q):
+        return "CODING"
+    if re.search(r"\b(?:when\s+is|when\s+does|who\s+teaches|where\s+is)\b", q, re.I):
+        return "TIMETABLE"
+    return "GENERAL"
 
 _PRIVILEGED_ROLES = frozenset({
     "ADMIN",
@@ -300,11 +360,20 @@ def search_document_chunks(
         for c in re.findall(r"\b[a-zA-Z]{2,6}[-\s]?\d{2,4}(?:-\d+)?\b", clean_q)
     ]
     preferred_campus = (explicit_campus or mentioned_campus or user_campus).lower()
+    query_intent = classify_query_doc_intent(clean_q)
+    admin_intent = query_intent in ("TIMETABLE", "CIRCULAR", "FEES")
 
-    scored: list[tuple[float, DocumentChunk]] = []
+    candidate_docs: list[tuple[DocumentChunk, str]] = [
+        (ch, classify_document_type(ch.document.title, ch.document.category_name, ch.content[:450]))
+        for ch in candidates
+    ]
+    if admin_intent and any(dtype != "NOTES" for _, dtype in candidate_docs):
+        candidate_docs = [(ch, dtype) for ch, dtype in candidate_docs if dtype != "NOTES"]
+
+    scored: list[tuple[float, DocumentChunk, str]] = []
     seen_texts: set[str] = set()
     sig_3 = [t for t in base_terms if len(t) >= 3]
-    for ch in candidates:
+    for ch, doc_type in candidate_docs:
         doc = ch.document
         title_blob = f"{doc.title} {doc.category_name} {ch.heading}".strip()
         base_score = grounding.support_score(weighted_terms, title_blob, ch.content)
@@ -323,33 +392,47 @@ def search_document_chunks(
             if re.search(yr_pat, norm_heading) or re.search(yr_pat, norm_body):
                 year_bonus = 0.08
 
+        intent_adj = 0.0
+        if query_intent == "CODING":
+            if doc_type == "NOTES":
+                intent_adj = 0.22
+            elif doc_type == "TIMETABLE":
+                intent_adj = -0.15
+        elif admin_intent:
+            if doc_type == query_intent:
+                intent_adj = 0.22
+            elif doc_type in ("TIMETABLE", "CIRCULAR", "FEES"):
+                intent_adj = 0.08
+            elif doc_type == "NOTES":
+                intent_adj = -0.45
+
         total_score = round(
-            min(1.0, base_score + heading_bonus + exact_code_bonus + phrase_bonus + campus_bonus + year_bonus),
+            max(0.0, min(1.0, base_score + heading_bonus + exact_code_bonus + phrase_bonus + campus_bonus + year_bonus + intent_adj)),
             4,
         )
-        if total_score < 0.28:
+        if total_score < 0.24:
             continue
-        dedup_key = f"{doc.id}:{ch.page_number}:{norm_body[:90]}"
+        dedup_key = f"{doc.id}:{ch.page_number}:{ch.chunk_index}:{norm_body[:90]}"
         if dedup_key in seen_texts:
             continue
         seen_texts.add(dedup_key)
-        scored.append((total_score, ch))
+        scored.append((total_score, ch, doc_type))
 
     if not scored:
         return []
 
     scored.sort(key=lambda item: item[0], reverse=True)
-    top_score, top_ch = scored[0]
-    min_rel_score = max(0.28, top_score * 0.58)
+    top_score, top_ch, _ = scored[0]
+    min_rel_score = max(0.24, top_score * (0.42 if query_intent == "TIMETABLE" else 0.52))
     focused = [
-        (score, ch)
-        for score, ch in scored
+        (score, ch, doc_type)
+        for score, ch, doc_type in scored
         if score >= min_rel_score
-        or (ch.document_id == top_ch.document_id and ch.heading and ch.heading == top_ch.heading and score >= 0.28)
+        or (ch.document_id == top_ch.document_id and ch.heading and ch.heading == top_ch.heading and score >= 0.24)
     ]
 
     results = []
-    for score, ch in focused[:limit]:
+    for score, ch, doc_type in focused[:limit]:
         doc = ch.document
         doc_campus = (doc.campus or "ALL").strip() or "ALL"
         results.append(
@@ -363,6 +446,7 @@ def search_document_chunks(
                 "page_number": ch.page_number,
                 "chunk_index": ch.chunk_index,
                 "campus": doc_campus,
+                "doc_type": doc_type,
                 "category": (doc.category_name or "rag").lower(),
                 "department": (
                     doc.course.name

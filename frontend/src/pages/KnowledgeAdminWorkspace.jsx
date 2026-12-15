@@ -475,7 +475,7 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
               </div>
             </label>
             <label className="ku-borderless-row">
-              <span style={{ fontWeight: 700, fontSize: "13px" }}>Enable @kuconnectai Bot in Group Chats</span>
+              <span style={{ fontWeight: 700, fontSize: "13px" }}>Enable @kuenquiryai Bot in Group Chats</span>
               <input type="checkbox" checked={Boolean(aiCfg.group_ai_enabled)} onChange={(e) => setAiCfg({ ...aiCfg, group_ai_enabled: e.target.checked })} />
             </label>
             <button
@@ -641,7 +641,7 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
             <h2 style={{ margin: "0 0 10px", fontSize: "16px" }}>Sandbox Preview Output</h2>
             {!sandboxResult ? (
               <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-                Run a sample question against any draft policy to preview how KUCONNECT AI will respond.
+                Run a sample question against any draft policy to preview how KuEnquiry AI will respond.
               </p>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: "10px", fontSize: "13px" }}>
@@ -754,7 +754,7 @@ export function KnowledgeAdminWorkspace({ profile, onNavigate, onLogoutConfirmed
         <div className="ku-modal-backdrop">
           <div className="ku-modal-box" style={{ maxWidth: "380px" }}>
             <h4 style={{ margin: "0 0 8px" }}>Log Out</h4>
-            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>Do you wish to log out of KUCONNECT?</p>
+            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "var(--text-muted)" }}>Do you wish to log out of KuEnquiry?</p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               <button type="button" onClick={() => setLogoutConfirm(false)} className="ku-nav-pill ku-settings-nav-clean">Cancel</button>
               <button type="button" onClick={onLogoutConfirmed} className="ku-logout-btn-clean">Yes, Log Out</button>

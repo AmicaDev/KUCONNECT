@@ -456,7 +456,7 @@ def _notify_students_knowledge_activated(title: str, summary: str = "") -> int:
     )
     if not student_ids:
         return 0
-    msg = summary.strip() or f"Official Kampala University knowledge '{title}' is now active in KUCONNECT AI."
+    msg = summary.strip() or f"Official Kampala University knowledge '{title}' is now active in KuEnquiry AI."
     notifs = [
         Notification(
             recipient_id=uid,
@@ -608,7 +608,7 @@ class RagDocumentManageView(APIView):
             and str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes")
         ):
             notified = _notify_students_knowledge_activated(
-                doc.title, f"New official Kampala University update '{doc.title}' is now live in KUCONNECT AI."
+                doc.title, f"New official Kampala University update '{doc.title}' is now live in KuEnquiry AI."
             )
         payload = _serialize_rag_doc(doc)
         payload["notified_students"] = notified
@@ -690,7 +690,7 @@ class RagDocumentManageView(APIView):
 
         notified = 0
         if action_name == "approve" and str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes"):
-            notified = _notify_students_knowledge_activated(doc.title, f"Official Kampala University policy '{doc.title}' has been verified and activated in KUCONNECT AI.")
+            notified = _notify_students_knowledge_activated(doc.title, f"Official Kampala University policy '{doc.title}' has been verified and activated in KuEnquiry AI.")
         payload = _serialize_rag_doc(doc)
         payload["notified_students"] = notified
         return ok(payload, "RAG document updated")
@@ -922,7 +922,7 @@ class UnansweredClusterView(APIView):
 
         notified = 0
         if str(request.data.get("notify_students", "")).lower() in ("1", "true", "yes"):
-            notified = _notify_students_knowledge_activated(faq.question[:120], f"New verified FAQ added to KUCONNECT AI: {faq.question[:180]}")
+            notified = _notify_students_knowledge_activated(faq.question[:120], f"New verified FAQ added to KuEnquiry AI: {faq.question[:180]}")
 
         return ok(
             {
@@ -938,7 +938,7 @@ class UnansweredClusterView(APIView):
 
 
 class BotAnswerSandboxView(APIView):
-    """Test how KUCONNECT AI will answer a sample question against a draft or published document before publishing."""
+    """Test how KuEnquiry AI will answer a sample question against a draft or published document before publishing."""
 
     permission_classes = [IsKnowledgeManager]
 

@@ -33,7 +33,7 @@ class SiteConfig(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self) -> str:
-        return "KU Connect Site Config"
+        return "KuEnquiry Site Config"
 
 
 class HomeSlide(models.Model):

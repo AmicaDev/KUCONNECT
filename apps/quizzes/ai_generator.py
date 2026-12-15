@@ -345,7 +345,7 @@ def generate_daily_quiz_for_unit(course_unit, target_date=None, campus="Kampala 
                 messages=[{"role": "user", "content": prompt}],
                 context={
                     "system_prompt": (
-                        "You are KUCONNECT AI Quiz Author for Kampala University. "
+                        "You are KuEnquiry AI Quiz Author for Kampala University. "
                         "Always output strictly valid JSON matching the requested schema."
                     ),
                     "sources": [],
